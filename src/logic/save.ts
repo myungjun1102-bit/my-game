@@ -29,11 +29,19 @@ export function loadSave(storage: Pick<Storage, 'getItem'> = localStorage): Meta
 }
 
 export function writeSave(s: MetaSave, storage: Pick<Storage, 'setItem'> = localStorage): void {
-  storage.setItem(KEY, JSON.stringify(s));
+  try {
+    storage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    // 저장소를 못 쓰는 환경(일부 임베드 등)에서는 이번 세션 동안만 유지
+  }
 }
 
 export function resetSave(storage: Pick<Storage, 'removeItem'> = localStorage): void {
-  storage.removeItem(KEY);
+  try {
+    storage.removeItem(KEY);
+  } catch {
+    // 무시
+  }
 }
 
 export function upgradeCost(id: UpgradeId, level: number): number {
