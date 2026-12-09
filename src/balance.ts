@@ -1,93 +1,115 @@
 /**
- * 밸런스 수치는 전부 여기에 모아 둔다.
+ * 밸런스 수치는 전부 여기에 모아 둔다. (GAME_PLAN.md 5-3 초안 수치 기준)
  * 값을 바꾸고 브라우저를 새로고침하면 바로 반영된다.
  */
 export const BALANCE = {
   /** 탑 높이 (층 수) */
-  floors: 10,
-  /** 마지막 층은 보스 방 하나만 나오고, 이기면 옥상에서 뛰어내려야 한다 */
-  bossFloor: 10,
+  floors: 20,
+  /** 보스 층. 마지막 보스를 이기면 옥상에서 뛰어내려야 한다 */
+  bossFloors: [10, 20],
 
-  /**
-   * 방 단위 분기: 매 층마다 문(방) 몇 개 중 하나를 고른다.
-   * 방 종류: 전투·정예·휴식·발코니(탈출 지점)·상점·이벤트 (2026-12-09 기획 결정)
-   * 방이 하는 일은 src/logic/rooms.ts, 이벤트 내용은 src/logic/events.ts
-   */
-  rooms: {
-    doorsPerFloor: 3,
-    /** 문에 나올 확률 가중치 (0이면 안 나옴) */
-    weights: { combat: 6, elite: 2, rest: 1.2, balcony: 1.5, shop: 1.2, event: 1.5 },
+  /** 층 탐색 (옆에서 본 단면을 좌우로 걷는다) */
+  floor: {
+    roomsMin: 3,
+    roomsMax: 4,
+    /** 방 종류 가중치 */
+    roomWeights: { combat: 6, elite: 1.5, rest: 1.2, shop: 1, event: 1.5 },
     /** 이 층부터 등장 */
-    minFloor: { combat: 1, elite: 2, rest: 2, balcony: 2, shop: 3, event: 2 },
-    /** 발코니가 이 층 수 동안 안 나왔으면 다음 층에 하나는 꼭 나온다 */
-    balconyGuaranteeEvery: 3,
-    eliteMult: 1.6,
-    eliteGoldMult: 2,
-    /** 정예 방 보상 장비는 몇 층 위 수준인지 */
-    eliteItemFloorBonus: 1,
-    restHealRatio: 0.35,
-    bossMult: 1.5,
-    shop: {
-      items: 3,
-      /** 장비 가격 = 장비 값 * priceMult */
-      priceMult: 1.5,
-      healCostPerFloor: 8,
-      healRatio: 0.3,
-    },
+    roomMinFloor: { combat: 1, elite: 3, rest: 2, shop: 3, event: 2 },
+    /** 층마다 숨은 탈출구 0~2개 */
+    exitChances: [0.35, 0.45, 0.2],
+    /** 탈출구가 이 층 수 동안 없었으면 다음 층에 꼭 하나 */
+    exitGuaranteeEvery: 3,
+    /** 탈출구는 이 거리(px)까지 다가가야 보인다 */
+    exitRevealDistance: 130,
+    walkSpeed: 260,
   },
 
   player: {
-    hp: 50,
-    atk: 6,
-    def: 1,
-    /** 초당 공격 횟수 */
-    speed: 1.0,
-    /** 층을 깰 때마다 최대 체력의 몇 %를 회복하는지 */
-    healPerFloor: 0.15,
+    hp: 100,
+    atk: 10,
+    def: 0,
+    /** 기본 속도. 무게 5kg마다 -1 */
+    speed: 10,
+    speedPerWeight: 5,
   },
 
   enemy: {
-    hpBase: 22,
-    hpPerFloor: 13,
-    atkBase: 4,
-    atkPerFloor: 2.0,
-    defPerFloor: 0.6,
-    speedBase: 0.8,
-    speedPerFloor: 0.04,
+    /** 기획 초안은 체력 30×1.15^(n-1), 공격 5×1.12^(n-1). 초반이 너무 쉽고 20층이 너무 세서 조정 */
+    hpBase: 45,
+    hpGrowth: 1.13,
+    atkBase: 6,
+    atkGrowth: 1.09,
+    eliteMult: 1.6,
   },
 
-  /** 방어가 이 값이면 받는 피해가 절반 */
-  defenseHalf: 10,
-
-  /** 턴제 전투 (임시 규칙) */
+  /** 턴제 전투 */
   combat: {
-    /** 적이 다음 행동을 고를 확률 가중치 */
-    intentWeights: { attack: 6, heavy: 2.5, guard: 1.5 },
-    heavyMult: 1.8,
-    /** 적이 방어 태세일 때 내 공격 피해 배율 */
-    enemyGuardMult: 0.5,
-    /** 내가 방어할 때 받는 피해 배율 */
-    playerGuardMult: 0.3,
-    startSp: 1,
-    maxSp: 3,
-    skillCost: 2,
-    skillMult: 2,
-    /** 속도 1 초과분당 연속 공격 확률 */
-    doubleHitPerSpeed: 0.5,
-    maxDoubleHit: 0.6,
+    /** 부위 반응별 피해 배율 */
+    reactionMult: { weak: 2, normal: 1, hard: 0.5 },
+    /** 눈을 맞으면 적이 이 확률로 빗나감 (턴 수) */
+    blindMiss: 0.35,
+    blindTurns: 2,
+    /** 다리를 맞으면 적 속도 감소 */
+    slowAmount: 3,
+    /** 팔을 맞으면 적 공격력 배율 (한 번만) */
+    weakenMult: 0.75,
+    /** 공포 공격: 공격력 배율, 공포 증가 (도감에 약점이 기록된 적이면 절반) */
+    fearAttackMult: 0.5,
+    fearAttackGain: 2,
+    /** 짐 던지기 */
+    throwGoldAmount: 100,
+    throwGoldDamagePerFloor: 4,
+    throwGoldDamageBase: 15,
+    throwGearDamagePerKg: 6,
+  },
+
+  /** 공포 (0~10) */
+  fear: {
+    max: 10,
+    perStairs: 1,
+    restReduce: 3,
+    weakHitReduce: 1,
+    /** 시야 반경(px): 공포 0일 때 ~ 10일 때 */
+    visionMax: 700,
+    visionMin: 150,
+    /** 가짜 창문이 생기는 공포 (첫 번째, 두 번째) */
+    fakeWindowAt: [4, 7],
+    /** 문 표지가 뒤섞이는 공포 */
+    doorShuffleAt: 6,
+    /** 조준이 흔들리기 시작하는 공포, 1당 빗나갈 확률 */
+    aimWobbleFrom: 4,
+    aimWobblePer: 0.08,
+    /** 낙하 조작이 흔들리기 시작하는 공포 */
+    fallWobbleFrom: 4,
   },
 
   loot: {
-    /** 층을 깰 때 얻는 골드 = goldPerFloor * 층 */
-    goldPerFloor: 10,
-    /** 꼭대기(치료제)에 도달했을 때 보너스 골드 */
-    summitBonus: 150,
+    /** 전투 보상 = base + perFloor * 층 */
+    goldBase: 10,
+    goldPerFloor: 3,
+    eliteGoldMult: 2.5,
+    bossGold: 300,
     /** 골드 몇 개당 무게 1kg인지 */
     goldPerWeight: 50,
-    /** 장비 능력치가 층마다 몇 % 강해지는지 */
-    itemScalePerFloor: 0.25,
-    /** 죽거나 추락했을 때 남는 비율 */
+    /** 죽거나 추락했을 때 남는 금화 비율 */
     keepOnFail: 0.2,
+    /** 희귀/전설이 나올 확률 (층이 높을수록 올라감) */
+    rareBase: 0.1,
+    rarePerFloor: 0.03,
+    legendBase: 0,
+    legendPerFloor: 0.012,
+  },
+
+  rest: { healRatio: 0.3, canopyRepair: 1 },
+  shop: { items: 3, prices: { common: 40, rare: 120, legend: 300 } },
+
+  /** 낙하산 종류 (마을 낙하산 공방에서 해금) */
+  canopies: {
+    basic: { label: '기본', optimal: 15, durability: 3, steer: 1 },
+    sturdy: { label: '튼튼한', optimal: 15, durability: 4, steer: 1 },
+    wide: { label: '넓은', optimal: 25, durability: 3, steer: 1 },
+    nimble: { label: '날렵한', optimal: 12, durability: 3, steer: 1.3 },
   },
 
   fall: {
@@ -100,7 +122,6 @@ export const BALANCE = {
      * 적정 무게를 1kg 넘을 때마다 낙하 속도 +5%, 조작 -5%.
      * 적정 무게의 1.5배를 넘으면 낙하산을 펼 수 없다 (짐을 버려야 함).
      */
-    canopyOptimalWeight: 15,
     overSpeedPerKg: 0.05,
     overSteerPerKg: 0.05,
     /** 조작이 이 아래로는 안 떨어진다 */
@@ -110,8 +131,6 @@ export const BALANCE = {
     steerAccel: 1100,
     /** 좌우 최대 속도 */
     steerMaxSpeed: 330,
-    /** 낙하산 기본 내구도 (부딪힐 수 있는 횟수) */
-    canopyDurability: 3,
     /** 부딪힌 뒤 무적 시간 (초) */
     invulnSeconds: 1.0,
     /** 낙하 중 탑 벽에 나타나는 숨은 입구 → 히든 방 */
@@ -177,10 +196,19 @@ export const BALANCE = {
     },
   },
 
-  upgrades: {
-    maxHp: { label: '최대 체력 +10', perLevel: 10, baseCost: 40, maxLevel: 5 },
-    canopy: { label: '낙하산 내구도 +1', perLevel: 1, baseCost: 60, maxLevel: 3 },
+  /** 마을 건물 4개 × 3단계 */
+  town: {
+    costs: [100, 250, 500],
+    /** 약방: 최대 체력 */
+    apothecaryHp: [20, 40, 60],
+    /** 낙하산 공방: 단계별 해금 */
+    workshopUnlocks: ['sturdy', 'wide', 'nimble'],
+    /** 대장간: 단계별 시작 무기(검) 등급 (0단계부터) */
+    smithyStartWeapon: ['common', 'rare', 'rare', 'legend'],
+    /** 망루: 층에 들어설 때 지도에 미리 표시되는 탈출구 수 (3단계는 가짜 창문도 구별) */
+    watchtowerReveal: [1, 2, 2],
   },
 } as const;
 
-export type UpgradeId = keyof typeof BALANCE.upgrades;
+export type CanopyId = keyof typeof BALANCE.canopies;
+export type BuildingId = 'apothecary' | 'smithy' | 'workshop' | 'watchtower';

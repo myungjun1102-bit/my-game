@@ -31,7 +31,9 @@ export function text(
     .setOrigin(origin, origin === 0.5 ? 0.5 : 0);
 }
 
-const KEY_LABEL: Record<string, string> = { ONE: '1', TWO: '2', THREE: '3', FOUR: '4', SPACE: 'Space' };
+const KEY_LABEL: Record<string, string> = { ONE: '1', TWO: '2', THREE: '3', FOUR: '4', FIVE: '5', SIX: '6', SPACE: 'Space', ESC: 'Esc', LEFT: '←', RIGHT: '→' };
+
+export const NUM_KEYS = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX'];
 
 /** 클릭 + 단축키 둘 다 되는 버튼 */
 export function button(
@@ -42,12 +44,12 @@ export function button(
   h: number,
   label: string,
   onClick: () => void,
-  opts: { key?: string; color?: number; enabled?: boolean; size?: number } = {},
+  opts: { key?: string; color?: number; enabled?: boolean; size?: number; selected?: boolean } = {},
 ): Phaser.GameObjects.Container {
   const enabled = opts.enabled ?? true;
   const bg = scene.add
     .rectangle(0, 0, w, h, opts.color ?? COLORS.panel)
-    .setStrokeStyle(2, enabled ? 0xbfb59a : COLORS.panelLine)
+    .setStrokeStyle(opts.selected ? 4 : 2, opts.selected ? 0xffd966 : enabled ? 0xbfb59a : COLORS.panelLine)
     .setAlpha(enabled ? 1 : 0.45);
   const keyHint = opts.key ? `[${KEY_LABEL[opts.key] ?? opts.key}] ` : '';
   const t = text(scene, 0, 0, keyHint + label, opts.size ?? 18, enabled ? COLORS.text : COLORS.dim, 0.5).setAlign(

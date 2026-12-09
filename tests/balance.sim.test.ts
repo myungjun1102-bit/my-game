@@ -1,30 +1,32 @@
 import { it } from 'vitest';
 import { BALANCE } from '../src/balance';
-import { autoBattle, enemyStats, startBattle } from '../src/logic/combat';
-import { ITEM_TEMPLATES, makeItem } from '../src/logic/items';
+import { autoBattle, startBattle } from '../src/logic/combat';
+import { makeArmor, makeWeapon, Rarity, WEAPONS } from '../src/logic/items';
+import { BOSSES, MONSTERS } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
-import { equip, newRun, playerStats } from '../src/logic/run';
+import { equip, newRun, playerStats, skillsOf } from '../src/logic/run';
 import { defaultSave } from '../src/logic/save';
 
 /**
- * 밸런스 확인용: "층마다 장비를 하나씩 바꿨다면" 각 층 일반 적과의 턴제 전투 결과를 표로 찍는다.
- * 간단한 AI(강공격엔 방어, 기력 모이면 강타)로 돌린 결과라 실제 플레이와는 다를 수 있다.
- * npm run sim
+ * 밸런스 확인용: 층마다 (그 층에 맞는 등급의 검 + 갑옷을 들었다고 치고) 각 몬스터와 싸운 결과.
+ * 간단한 AI(약점을 아는 상태로 첫 공격 기술만 씀)라 실제보다 쉽게 나온다. npm run sim
  */
 it('prints a rough difficulty curve', () => {
   const rows: string[] = [];
-  for (const build of ['light', 'heavy'] as const) {
+  for (let f = 1; f <= BALANCE.floors; f += f < 10 ? 3 : 5) {
     const meta = defaultSave();
     const run = newRun(meta, 1);
-    const names = build === 'light' ? ['단검', '가죽 갑옷', '깃털 부적'] : ['대검', '판금 갑옷', '철 방패'];
-    for (let f = 1; f <= BALANCE.floors; f++) {
-      const ps = playerStats(run, meta);
-      const rng = makeRng(f * 13);
-      const b = autoBattle(startBattle(ps, ps.hp, enemyStats(f, f === BALANCE.bossFloor ? BALANCE.rooms.bossMult : 1), rng), rng);
-      rows.push(`${build} ${f}층: ${b.over === 'win' ? '승' : '패'} ${b.turn}턴 남은 체력 ${Math.round(b.p.hp)}/${ps.hp}`);
-      const t = ITEM_TEMPLATES.find((x) => x.name === names[(f - 1) % 3])!;
-      equip(run, meta, makeItem(t, f));
-    }
+    const rarity: Rarity = f < 7 ? 'common' : f < 14 ? 'rare' : 'legend';
+    equip(run, meta, makeWeapon(WEAPONS[1], rarity));
+    equip(run, meta, makeArmor(rarity));
+    const ps = playerStats(run, meta);
+    const foes = [...MONSTERS.filter((m) => f >= m.minFloor), ...(BOSSES[f] ? [BOSSES[f]] : [])];
+    const cells = foes.map((m) => {
+      const rng = makeRng(f * 31);
+      const b = autoBattle(startBattle(ps, ps.hp, m, f, false, skillsOf(run), rng), skillsOf(run), { rng, fear: 0, known: {} });
+      return `${m.name} ${b.over === 'win' ? '승' : '패'}${b.turn}턴 남은${Math.round(b.p.hp)}`;
+    });
+    rows.push(`${f}층 (${rarity}): ${cells.join(' | ')}`);
   }
   console.log(rows.join('\n'));
 });

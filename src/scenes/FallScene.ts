@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { BALANCE } from '../balance';
-import { fallParams, rollHiddenEntrance, RunState, totalWeight } from '../logic/run';
+import { canopyInfo, fallParams, rollHiddenEntrance, RunState, totalWeight } from '../logic/run';
 import { makeRng, Rng } from '../logic/rng';
 import { gustAccel, rollWeather, WEATHERS, WeatherKind, weatherIntensity } from '../logic/weather';
 import { state } from '../state';
@@ -55,6 +55,10 @@ export class FallScene extends Phaser.Scene {
   private gust: { dir: number; warn: number; left: number; sign?: Phaser.GameObjects.Text } | null = null;
   private bolt: { x: number; warn: number; col: Phaser.GameObjects.Rectangle } | null = null;
 
+  /** 공포로 인한 조작 흔들림 */
+  private wobbleAcc = 0;
+  private wobbleTimer = 0;
+
   private altFill!: Phaser.GameObjects.Rectangle;
   private durText!: Phaser.GameObjects.Text;
 
@@ -67,7 +71,9 @@ export class FallScene extends Phaser.Scene {
     this.run = state.run!;
     this.rng = makeRng(this.run.seed ^ 0x5eed ^ (this.run.floor * 31));
     this.weight = totalWeight(this.run);
-    this.params = fallParams(this.run.floor, this.weight);
+    this.params = fallParams(this.run.floor, this.weight, this.run.canopy, this.run.fear);
+    this.wobbleAcc = 0;
+    this.wobbleTimer = 0;
     this.weather = this.run.weather ?? rollWeather(this.rng);
     this.run.weather = this.weather;
     this.intensity = weatherIntensity(this.run.floor);
@@ -82,7 +88,7 @@ export class FallScene extends Phaser.Scene {
     this.x = W / 2;
     this.vx = 0;
     this.traveled = 0;
-    this.durability = this.run.canopyMax;
+    this.durability = this.run.canopyDur;
     this.invuln = 0;
     this.ended = false;
     this.nextEventIn = 1.5;
@@ -127,9 +133,10 @@ export class FallScene extends Phaser.Scene {
     text(this, W - 30, H - 64, '땅', 13, COLORS.dim, 0.5);
 
     const info = WEATHERS[this.weather];
-    text(this, WALL + 16, 12, `무게 ${this.weight}kg / 적정 ${BALANCE.fall.canopyOptimalWeight}kg · 낙하 속도 ${Math.round(this.params.fallSpeed)} · 조작 ${Math.round(this.params.steerFactor * 100)}%`, 15).setStroke('#000', 3);
+    const p0 = this.params;
+    text(this, WALL + 16, 12, `무게 ${this.weight}kg / 적정 ${canopyInfo(this.run.canopy).optimal}kg · 낙하 속도 ${Math.round(this.params.fallSpeed)} · 조작 ${Math.round(this.params.steerFactor * 100)}%`, 15).setStroke('#000', 3);
     this.durText = text(this, WALL + 16, 36, '', 15, COLORS.gold).setStroke('#000', 3);
-    text(this, WALL + 16, 60, `날씨: ${info.label}`, 15, info.color).setStroke('#000', 3);
+    text(this, WALL + 16, 60, `날씨: ${info.label}${p0.wobble > 0 ? ' · 공포로 손이 떨린다' : ''}`, 15, info.color).setStroke('#000', 3);
     text(this, WALL + 16, H - 28, '← → 또는 A D 로 피하기', 14, COLORS.dim).setStroke('#000', 3);
     this.updateDurText();
     for (const o of this.children.list.slice(hudStart)) (o as unknown as Phaser.GameObjects.Components.Depth).setDepth(20);
@@ -147,7 +154,7 @@ export class FallScene extends Phaser.Scene {
   }
 
   private updateDurText() {
-    this.durText.setText(`낙하산 ${'■'.repeat(Math.max(0, this.durability))}${'□'.repeat(Math.max(0, this.run.canopyMax - this.durability))}`);
+    this.durText.setText(`낙하산 ${'■'.repeat(Math.max(0, this.durability))}${'□'.repeat(Math.max(0, canopyInfo(this.run.canopy).durability - this.durability))}`);
   }
 
   private rand(min: number, max: number) {
@@ -164,6 +171,14 @@ export class FallScene extends Phaser.Scene {
     const right = this.keys.right.isDown || this.keys.d.isDown;
     const input = (right ? 1 : 0) - (left ? 1 : 0);
     this.vx += input * p.steerAccel * dt;
+    if (p.wobble > 0) {
+      this.wobbleTimer -= dt;
+      if (this.wobbleTimer <= 0) {
+        this.wobbleTimer = 0.4 + this.rng() * 0.4;
+        this.wobbleAcc = (this.rng() * 2 - 1) * p.wobble * 3;
+      }
+      this.vx += this.wobbleAcc * dt;
+    }
     if (input === 0 && !this.gust?.left) this.vx *= Math.pow(0.02, dt); // 손을 떼면 서서히 멈춤
     if (this.gust && this.gust.warn <= 0 && this.gust.left > 0) {
       this.vx += this.gust.dir * gustAccel(this.run.floor, this.weight) * dt;
@@ -357,7 +372,7 @@ export class FallScene extends Phaser.Scene {
     this.ended = true;
     state.fallResume = { traveled: this.traveled, durability: this.durability };
     this.cameras.main.flash(250, 200, 160, 255);
-    this.time.delayedCall(300, () => this.scene.start('Climb', { hidden: true }));
+    this.time.delayedCall(300, () => this.scene.start('Room', { mode: 'hidden' }));
   }
 
   // ---------- 피해 / 끝 ----------
@@ -377,6 +392,7 @@ export class FallScene extends Phaser.Scene {
     if (this.ended) return;
     this.ended = true;
     this.run.weather = null;
+    this.run.canopyDur = Math.max(0, this.durability);
     if (outcome === 'crash') {
       this.tweens.add({ targets: [this.canopy, this.body], y: H + 60, duration: 700, ease: 'Quad.easeIn' });
     }

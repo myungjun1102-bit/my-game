@@ -1,11 +1,25 @@
 import Phaser from 'phaser';
-import { BALANCE, UpgradeId } from '../balance';
-import { buyUpgrade, canBuy, defaultSave, resetSave, upgradeCost } from '../logic/save';
+import { BALANCE, BuildingId, CanopyId } from '../balance';
 import { newRun } from '../logic/run';
+import { build, buildingCost, canBuild, defaultSave, resetSave, totalUpgrades, unlockedCanopies } from '../logic/save';
 import { saveMeta, state } from '../state';
-import { button, COLORS, text, W } from '../ui';
+import { button, COLORS, NUM_KEYS, text, W } from '../ui';
 
-/** 마을: 업그레이드를 사고 탑에 들어간다 */
+const BUILDINGS: { id: BuildingId; name: string; desc: (lv: number) => string }[] = [
+  { id: 'apothecary', name: '약방', desc: (lv) => `최대 체력 +${BALANCE.town.apothecaryHp[lv] ?? BALANCE.town.apothecaryHp[2]}` },
+  { id: 'smithy', name: '대장간', desc: (lv) => `시작 무기: ${{ common: '일반', rare: '희귀', legend: '전설' }[BALANCE.town.smithyStartWeapon[Math.min(lv + 1, 3)]]} 검` },
+  { id: 'workshop', name: '낙하산 공방', desc: (lv) => `${['튼튼한', '넓은', '날렵한'][Math.min(lv, 2)]} 낙하산 해금` },
+  { id: 'watchtower', name: '망루', desc: (lv) => (lv >= 2 ? '가짜 창문까지 표시' : `층마다 탈출구 ${BALANCE.town.watchtowerReveal[lv]}개 미리 표시`) },
+];
+
+const VILLAGE = [
+  '마을은 공포에 질려 문을 걸어 잠갔다.',
+  '몇몇 집에 다시 불이 켜졌다.',
+  '시장에 사람들이 조금씩 나오기 시작했다.',
+  '아이들이 다시 골목에서 뛰논다.',
+];
+
+/** 마을: 건물을 짓고, 낙하산을 고르고, 탑에 들어간다 */
 export class TownScene extends Phaser.Scene {
   constructor() {
     super('Town');
@@ -15,87 +29,64 @@ export class TownScene extends Phaser.Scene {
     this.input.keyboard?.removeAllListeners();
     const m = state.meta;
 
-    text(this, W / 2, 50, 'LAST CANOPY', 44, COLORS.gold, 0.5);
-    text(this, W / 2, 92, '프로토타입 · 역병 마을', 16, COLORS.dim, 0.5);
+    text(this, W / 2, 34, 'LAST CANOPY', 38, COLORS.gold, 0.5);
+    // 업그레이드 4개마다 마을 그림이 한 단계 살아난다 (지금은 문장으로)
+    const stage = Math.min(3, Math.floor(totalUpgrades(m) / 4));
+    text(this, W / 2, 72, `${VILLAGE[stage]} (마을 ${stage + 1}/4단계)`, 15, COLORS.text, 0.5);
 
-    // 마을 상태: 치료제를 몇 번 가져왔는지에 따라 문구가 바뀜 (나중에 그림 3~4장으로)
-    const villageLine =
-      m.cures >= 3 ? '마을에 활기가 돌아왔다.' : m.cures >= 1 ? '몇몇 집에 불이 켜졌다.' : '마을은 아직 역병에 잠겨 있다.';
-    text(this, W / 2, 130, villageLine, 18, COLORS.text, 0.5);
+    text(this, 40, 100, `금화 ${m.gold}`, 22, COLORS.gold);
+    text(this, 40, 130, `도전 ${m.runs} · 탈출 ${m.escapes} · 치료제 ${m.cures} · 최고 ${m.bestFloor}층`, 13, COLORS.dim);
 
-    text(this, 80, 180, `골드  ${m.gold}`, 26, COLORS.gold);
-    text(
-      this,
-      80,
-      222,
-      `도전 ${m.runs}회 · 탈출 성공 ${m.escapes}회 · 치료제 ${m.cures}개 · 최고 ${m.bestFloor}층`,
-      15,
-      COLORS.dim,
-    );
-
-    text(this, 80, 270, '업그레이드', 20);
-    const ids = Object.keys(BALANCE.upgrades) as UpgradeId[];
-    ids.forEach((id, i) => {
-      const u = BALANCE.upgrades[id];
-      const lvl = m.upgrades[id];
-      const maxed = lvl >= u.maxLevel;
-      const label = maxed
-        ? `${u.label}  (Lv ${lvl} · 최대)`
-        : `${u.label}  (Lv ${lvl} → ${lvl + 1})  ${upgradeCost(id, lvl)}골드`;
-      button(
-        this,
-        80 + 230,
-        320 + i * 56,
-        460,
-        44,
-        label,
-        () => {
-          if (buyUpgrade(m, id)) {
-            saveMeta();
-            this.scene.restart();
-          }
-        },
-        { key: String(i + 1), enabled: canBuy(m, id), size: 16 },
-      );
+    text(this, 40, 162, '건물 (단계별 100 / 250 / 500금화)', 16);
+    BUILDINGS.forEach((b, i) => {
+      const lv = m.buildings[b.id];
+      const cost = buildingCost(lv);
+      const label = cost === null ? `${b.name} ${lv}/3 · 완성` : `${b.name} ${lv}/3 → ${b.desc(lv)} · ${cost}금화`;
+      button(this, 280, 200 + i * 46, 480, 38, label, () => {
+        if (build(m, b.id)) {
+          saveMeta();
+          this.scene.restart();
+        }
+      }, { key: NUM_KEYS[i], size: 13, enabled: canBuild(m, b.id) });
     });
 
-    button(
-      this,
-      W - 190,
-      340,
-      260,
-      90,
-      '탑에 오르기',
-      () => {
-        state.run = newRun(m, Date.now() & 0xffffffff);
-        this.scene.start('Climb');
-      },
-      { key: 'SPACE', size: 22, color: 0x3a2f1f },
-    );
+    // 낙하산 고르기
+    text(this, 560, 100, '들고 갈 낙하산', 16);
+    const unlocked = unlockedCanopies(m);
+    (Object.keys(BALANCE.canopies) as CanopyId[]).forEach((id, i) => {
+      const c = BALANCE.canopies[id];
+      const ok = unlocked.includes(id);
+      const label = `${c.label}\n적정 ${c.optimal}kg · 내구 ${c.durability}${c.steer !== 1 ? ` · 조작 +${Math.round((c.steer - 1) * 100)}%` : ''}`;
+      button(this, 640 + (i % 2) * 175, 150 + Math.floor(i / 2) * 62, 165, 54, ok ? label : `${c.label}\n(공방에서 해금)`, () => {
+        m.canopy = id;
+        saveMeta();
+        this.scene.restart();
+      }, { size: 12, enabled: ok, selected: m.canopy === id });
+    });
+
+    if (m.storage) text(this, 560, 290, `창고: ${m.storage.name} (다음 판 시작 장비)`, 14, COLORS.good);
+
+    button(this, 815, 380, 230, 70, '탑에 오르기', () => {
+      state.run = newRun(m, (Date.now() & 0x7fffffff) >>> 0);
+      saveMeta();
+      this.scene.start('Floor');
+    }, { key: 'SPACE', size: 20, color: 0x3a2f1f });
+    button(this, 600, 380, 170, 50, '도감', () => this.scene.start('Bestiary'), { key: 'B', size: 16 });
 
     text(
       this,
       W / 2,
       470,
-      '규칙: 층마다 방(문)을 고르고, 발코니 방에서 낙하산으로 탈출할 수 있다. 10층 보스를 이기면 치료제!\n죽거나 낙하 중 낙하산이 찢어지면 모은 골드의 20%만 남는다. 적정 무게(15kg)를 넘으면 빨리 떨어지고 조작이 둔하다.',
-      14,
+      '층을 걸으며 방에 들어가고, 숨은 창문·발코니·벽 틈을 찾아 뛰어내려 탈출한다. 계단을 오를수록 공포가 쌓인다.\n죽거나 추락하면 금화 20%와 장비 1개만 남는다. 적정 무게를 넘으면 빨리 떨어지고, 무거우면 전투에서 느려진다.',
+      13,
       COLORS.dim,
       0.5,
     ).setAlign('center');
 
-    button(
-      this,
-      W - 70,
-      515,
-      110,
-      28,
-      '기록 초기화',
-      () => {
-        resetSave();
-        state.meta = defaultSave();
-        this.scene.restart();
-      },
-      { size: 12 },
-    );
+    button(this, W - 60, 520, 100, 26, '기록 초기화', () => {
+      resetSave();
+      state.meta = defaultSave();
+      this.scene.restart();
+    }, { size: 11 });
   }
 }

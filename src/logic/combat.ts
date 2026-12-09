@@ -1,160 +1,315 @@
 import { BALANCE } from '../balance';
-import { Stats } from './items';
-import { Rng } from './rng';
+import { Item, PartEffect, Skill, SKILLS, Stats } from './items';
+import { IntentKind, Monster, Part, Reaction, enemyBaseStats } from './monsters';
+import { Rng, pick } from './rng';
 
 /**
- * 턴제 전투 (임시 규칙, 기획 스레드에서 확정되면 맞춘다)
- * - 내 차례: 공격 / 방어 / 스킬(강타) 중 하나
- * - 적은 다음 행동을 미리 보여준다 (공격 / 강공격 / 방어)
- * - 기력(SP): 공격·방어로 1씩 모으고, 스킬에 쓴다
+ * 턴제 전투 (GAME_PLAN 5-3): 용사 혼자 vs 적 1마리 (프로토타입).
+ * - 턴 순서 = 속도. 무거우면 느려져 적보다 늦게 움직인다.
+ * - 기술은 장비에서 나온다. 공통 '방어'는 없다.
+ * - 공격할 때 부위를 고른다. 약점 2배, 단단한 곳 0.5배, 부위 효과.
+ * - 적의 다음 행동(공격 / 공포 공격 / 낙하산 찢기)이 미리 보인다.
+ * - 짐 던지기: 금화나 장비를 던져 큰 피해.
  */
 
-/** mult: 정예·보스 배율 (체력·공격에 곱함) */
-export function enemyStats(floor: number, mult = 1): Stats {
-  const e = BALANCE.enemy;
-  const m = mult;
-  return {
-    hp: Math.round((e.hpBase + e.hpPerFloor * (floor - 1)) * m),
-    atk: Math.round((e.atkBase + e.atkPerFloor * (floor - 1)) * m * 10) / 10,
-    def: Math.round(e.defPerFloor * (floor - 1) * 10) / 10,
-    speed: e.speedBase + e.speedPerFloor * (floor - 1),
-  };
-}
+export const INTENT_LABEL: Record<IntentKind, string> = {
+  attack: '공격',
+  fear: '공포 공격',
+  tear: '낙하산 찢기',
+};
 
-/** 방어는 비율로 줄인다: 방어 10이면 피해 절반 (balance.ts defenseHalf) */
-export function damage(atk: number, def: number): number {
-  const k = BALANCE.defenseHalf;
-  return Math.max(1, Math.round((atk * k) / (k + Math.max(0, def))));
-}
+export const REACTION_LABEL: Record<Reaction, string> = { weak: '약점!', normal: '보통', hard: '단단함' };
 
-export type Action = 'attack' | 'guard' | 'skill';
-export type IntentKind = 'attack' | 'heavy' | 'guard';
-
-export interface Intent {
-  kind: IntentKind;
-  /** 예상 피해 (내 방어 반영 전) */
-  power: number;
-}
-
-export interface Combatant extends Stats {
+export interface Enemy extends Stats {
+  monster: Monster;
+  name: string;
   maxHp: number;
+  elite: boolean;
+  blindTurns: number;
+  slowed: boolean;
+  weakened: boolean;
 }
 
 export interface Battle {
-  p: Combatant;
-  e: Combatant;
-  sp: number;
-  intent: Intent;
+  floor: number;
+  p: Stats & { maxHp: number };
+  e: Enemy;
+  intent: IntentKind;
   turn: number;
+  cooldowns: Record<string, number>;
+  usesLeft: Record<string, number>;
+  smoke: boolean;
+  enemySkip: boolean;
   over: null | 'win' | 'lose';
 }
+
+export type PlayerAction =
+  | { type: 'skill'; skill: string; part?: string }
+  | { type: 'throwGold' }
+  | { type: 'throwGear'; item: Item };
 
 export interface TurnLog {
   actor: 'player' | 'enemy';
   text: string;
   damage?: number;
+  part?: string;
+  reaction?: Reaction;
 }
 
-export const ACTION_LABEL: Record<Action, string> = {
-  attack: '공격',
-  guard: '방어',
-  skill: '강타',
-};
-
-export const INTENT_LABEL: Record<IntentKind, string> = {
-  attack: '공격',
-  heavy: '강공격!',
-  guard: '방어 태세',
-};
-
-export function rollIntent(rng: Rng, e: Stats): Intent {
-  const c = BALANCE.combat;
-  const w = c.intentWeights;
-  const total = w.attack + w.heavy + w.guard;
-  let r = rng() * total;
-  const kind: IntentKind = (r -= w.attack) < 0 ? 'attack' : (r -= w.heavy) < 0 ? 'heavy' : 'guard';
-  const power = kind === 'attack' ? e.atk : kind === 'heavy' ? e.atk * c.heavyMult : 0;
-  return { kind, power: Math.round(power * 10) / 10 };
+export interface RoundResult {
+  logs: TurnLog[];
+  fearDelta: number;
+  canopyDelta: number;
+  /** 처음 때려 본 부위 (도감에 기록) */
+  discovered: { part: string; reaction: Reaction }[];
+  playerFirst: boolean;
 }
 
-export function startBattle(ps: Stats, currentHp: number, es: Stats, rng: Rng): Battle {
+export interface BattleCtx {
+  rng: Rng;
+  fear: number;
+  /** 도감에 기록된 이 몬스터의 부위 반응 */
+  known: Record<string, Reaction>;
+}
+
+export function startBattle(
+  ps: Stats,
+  currentHp: number,
+  monster: Monster,
+  floor: number,
+  elite: boolean,
+  skills: string[],
+  rng: Rng,
+): Battle {
+  const es = enemyBaseStats(floor, monster, elite);
+  const usesLeft: Record<string, number> = {};
+  for (const s of skills) if (SKILLS[s].uses) usesLeft[s] = SKILLS[s].uses!;
   return {
+    floor,
     p: { ...ps, maxHp: ps.hp, hp: currentHp },
-    e: { ...es, maxHp: es.hp },
-    sp: BALANCE.combat.startSp,
-    intent: rollIntent(rng, es),
+    e: {
+      ...es,
+      monster,
+      name: `${elite ? '정예 ' : ''}${monster.name}`,
+      maxHp: es.hp,
+      elite,
+      blindTurns: 0,
+      slowed: false,
+      weakened: false,
+    },
+    intent: rollIntent(rng, monster),
     turn: 1,
+    cooldowns: {},
+    usesLeft,
+    smoke: false,
+    enemySkip: false,
     over: null,
   };
 }
 
-export function canUse(b: Battle, a: Action): boolean {
-  return a !== 'skill' || b.sp >= BALANCE.combat.skillCost;
+export function rollIntent(rng: Rng, m: Monster): IntentKind {
+  const w = m.intents;
+  const kinds = (Object.keys(w) as IntentKind[]).filter((k) => w[k] > 0);
+  const total = kinds.reduce((s, k) => s + w[k], 0);
+  let r = rng() * total;
+  for (const k of kinds) {
+    r -= w[k];
+    if (r < 0) return k;
+  }
+  return kinds[0];
 }
 
-/** 속도가 1보다 높으면 공격할 때 두 번 때릴 확률이 생긴다 */
-export function doubleHitChance(speed: number): number {
-  return Math.min(BALANCE.combat.maxDoubleHit, Math.max(0, (speed - 1) * BALANCE.combat.doubleHitPerSpeed));
+export function enemySpeed(b: Battle): number {
+  return Math.max(1, b.e.speed - (b.e.slowed ? BALANCE.combat.slowAmount : 0));
 }
 
-/** 한 턴 진행: 내 행동 → (적이 살아 있으면) 적이 예고한 행동 → 다음 예고 */
-export function playTurn(b: Battle, action: Action, rng: Rng): TurnLog[] {
-  if (b.over || !canUse(b, action)) return [];
+export function playerGoesFirst(b: Battle): boolean {
+  return b.p.speed >= enemySpeed(b);
+}
+
+export function canUseSkill(b: Battle, id: string): boolean {
+  if ((b.cooldowns[id] ?? 0) > 0) return false;
+  if (id in b.usesLeft && b.usesLeft[id] <= 0) return false;
+  return true;
+}
+
+/** 공포 때문에 노린 부위 대신 다른 부위를 맞힐 확률 */
+export function aimWobbleChance(fear: number): number {
+  const f = BALANCE.fear;
+  return Math.max(0, (fear - f.aimWobbleFrom + 1) * f.aimWobblePer);
+}
+
+/** 적의 예상 피해 (내 방어 반영) */
+export function intentDamage(b: Battle): number {
   const c = BALANCE.combat;
-  const log: TurnLog[] = [];
-  const enemyGuarding = b.intent.kind === 'guard';
-  const guardMult = enemyGuarding ? c.enemyGuardMult : 1;
+  if (b.intent === 'tear') return 0;
+  const mult = (b.e.weakened ? c.weakenMult : 1) * (b.intent === 'fear' ? c.fearAttackMult : 1);
+  return Math.max(1, Math.round(b.e.atk * mult - b.p.def));
+}
 
-  const hit = (mult: number, ignoreGuard = false) => {
-    const d = Math.max(1, Math.round(damage(b.p.atk * mult, b.e.def) * (ignoreGuard ? 1 : guardMult)));
+export function knowsWeakness(known: Record<string, Reaction>, m: Monster): boolean {
+  return m.parts.some((p) => p.reaction === 'weak' && known[p.id] === 'weak');
+}
+
+export function throwGoldDamage(floor: number): number {
+  const c = BALANCE.combat;
+  return c.throwGoldDamageBase + c.throwGoldDamagePerFloor * floor;
+}
+
+export function throwGearDamage(item: Item): number {
+  return Math.max(5, item.weight * BALANCE.combat.throwGearDamagePerKg);
+}
+
+function applyEffect(b: Battle, effect: PartEffect | undefined, logs: TurnLog[]) {
+  const c = BALANCE.combat;
+  if (effect === 'blind') {
+    b.e.blindTurns = c.blindTurns;
+    logs.push({ actor: 'player', text: '눈을 맞혔다! 적이 잘 못 본다' });
+  } else if (effect === 'slow' && !b.e.slowed) {
+    b.e.slowed = true;
+    logs.push({ actor: 'player', text: `적이 느려졌다 (속도 -${c.slowAmount})` });
+  } else if (effect === 'weaken' && !b.e.weakened) {
+    b.e.weakened = true;
+    logs.push({ actor: 'player', text: '적의 힘이 빠졌다' });
+  }
+}
+
+function playerAct(b: Battle, action: PlayerAction, ctx: BattleCtx, res: RoundResult) {
+  const logs = res.logs;
+  const hitPart = (part: Part, power: number, ignoreDef: boolean, label: string) => {
+    const mult = BALANCE.combat.reactionMult[part.reaction];
+    const d = Math.max(1, Math.round(b.p.atk * power * mult - (ignoreDef ? 0 : b.e.def)));
     b.e.hp = Math.max(0, b.e.hp - d);
-    return d;
+    logs.push({ actor: 'player', text: `${label} → ${part.name}`, damage: d, part: part.id, reaction: part.reaction });
+    if (!(part.id in ctx.known) && !res.discovered.some((x) => x.part === part.id)) {
+      res.discovered.push({ part: part.id, reaction: part.reaction });
+    }
+    return part.reaction;
   };
 
-  if (action === 'attack') {
-    const d = hit(1);
-    log.push({ actor: 'player', text: enemyGuarding ? '공격 (적이 막음)' : '공격', damage: d });
-    if (b.e.hp > 0 && rng() < doubleHitChance(b.p.speed)) {
-      log.push({ actor: 'player', text: '연속 공격!', damage: hit(1) });
+  if (action.type === 'throwGold') {
+    const d = throwGoldDamage(b.floor);
+    b.e.hp = Math.max(0, b.e.hp - d);
+    logs.push({ actor: 'player', text: `금화 ${BALANCE.combat.throwGoldAmount}개를 던졌다`, damage: d });
+    return;
+  }
+  if (action.type === 'throwGear') {
+    const d = throwGearDamage(action.item);
+    b.e.hp = Math.max(0, b.e.hp - d);
+    logs.push({ actor: 'player', text: `${action.item.name}을(를) 던졌다`, damage: d });
+    return;
+  }
+
+  const sk: Skill = SKILLS[action.skill];
+  if (sk.cooldown) b.cooldowns[sk.id] = sk.cooldown + 1;
+  if (sk.id in b.usesLeft) b.usesLeft[sk.id] -= 1;
+
+  if (sk.kind === 'heal') {
+    const h = Math.round(b.p.maxHp * (sk.power ?? 0));
+    b.p.hp = Math.min(b.p.maxHp, b.p.hp + h);
+    logs.push({ actor: 'player', text: `${sk.name}: 체력 +${h}` });
+    return;
+  }
+  if (sk.kind === 'calm') {
+    res.fearDelta -= sk.power ?? 0;
+    logs.push({ actor: 'player', text: `${sk.name}: 공포 -${sk.power}` });
+    return;
+  }
+  if (sk.kind === 'smoke') {
+    b.smoke = true;
+    logs.push({ actor: 'player', text: '연막을 피웠다' });
+    return;
+  }
+
+  // 부위 공격 (hit, stun)
+  const parts = b.e.monster.parts;
+  let target = parts.find((p) => p.id === action.part) ?? parts[0];
+  let weakHit = false;
+  for (let i = 0; i < (sk.hits ?? 1) && b.e.hp > 0; i++) {
+    let label = sk.name;
+    if (!sk.precise && parts.length > 1 && ctx.rng() < aimWobbleChance(ctx.fear)) {
+      target = pick(
+        ctx.rng,
+        parts.filter((p) => p.id !== target.id),
+      );
+      label = `${sk.name} (손이 떨려 빗나감)`;
     }
-    b.sp = Math.min(c.maxSp, b.sp + 1);
-  } else if (action === 'guard') {
-    log.push({ actor: 'player', text: '방어' });
-    b.sp = Math.min(c.maxSp, b.sp + 1);
-  } else {
-    b.sp -= c.skillCost;
-    log.push({ actor: 'player', text: '강타! (방어 무시)', damage: hit(c.skillMult, true) });
+    if (hitPart(target, sk.power ?? 1, !!sk.ignoreDef, label) === 'weak') weakHit = true;
+    applyEffect(b, sk.forceEffect ?? target.effect, logs);
   }
-
-  if (b.e.hp <= 0) {
-    b.over = 'win';
-    return log;
+  if (weakHit) res.fearDelta -= BALANCE.fear.weakHitReduce;
+  if (sk.kind === 'stun') {
+    b.enemySkip = true;
+    logs.push({ actor: 'player', text: '적이 움찔했다' });
   }
-
-  if (b.intent.kind !== 'guard') {
-    let d = damage(b.intent.power, b.p.def);
-    if (action === 'guard') d = Math.max(0, Math.round(d * c.playerGuardMult));
-    b.p.hp = Math.max(0, b.p.hp - d);
-    log.push({ actor: 'enemy', text: b.intent.kind === 'heavy' ? '강공격' : '공격', damage: d });
-  } else {
-    log.push({ actor: 'enemy', text: '방어 태세' });
-  }
-
-  if (b.p.hp <= 0) {
-    b.over = 'lose';
-    return log;
-  }
-  b.intent = rollIntent(rng, b.e);
-  b.turn += 1;
-  return log;
 }
 
-/** 간단한 AI로 끝까지 돌린다 (밸런스 시뮬레이션용) */
-export function autoBattle(b: Battle, rng: Rng): Battle {
-  while (!b.over && b.turn < 200) {
-    const a: Action =
-      b.intent.kind === 'heavy' ? 'guard' : canUse(b, 'skill') && b.intent.kind !== 'guard' ? 'skill' : b.intent.kind === 'guard' && b.sp < BALANCE.combat.maxSp ? 'guard' : 'attack';
-    playTurn(b, a, rng);
+function enemyAct(b: Battle, ctx: BattleCtx, res: RoundResult) {
+  const c = BALANCE.combat;
+  const logs = res.logs;
+  if (b.enemySkip) {
+    b.enemySkip = false;
+    logs.push({ actor: 'enemy', text: '견제당해 아무것도 못 했다' });
+    return;
+  }
+  if (b.smoke) {
+    b.smoke = false;
+    logs.push({ actor: 'enemy', text: `${INTENT_LABEL[b.intent]} → 연막으로 피했다` });
+    return;
+  }
+  if (b.e.blindTurns > 0 && ctx.rng() < c.blindMiss) {
+    logs.push({ actor: 'enemy', text: `${INTENT_LABEL[b.intent]} → 빗나갔다` });
+    return;
+  }
+  if (b.intent === 'tear') {
+    res.canopyDelta -= 1;
+    logs.push({ actor: 'enemy', text: '낙하산을 찢었다! (내구도 -1)' });
+    return;
+  }
+  const d = intentDamage(b);
+  b.p.hp = Math.max(0, b.p.hp - d);
+  if (b.intent === 'fear') {
+    const gain = knowsWeakness(ctx.known, b.e.monster) ? Math.ceil(c.fearAttackGain / 2) : c.fearAttackGain;
+    res.fearDelta += gain;
+    logs.push({ actor: 'enemy', text: `공포 공격 (공포 +${gain})`, damage: d });
+  } else {
+    logs.push({ actor: 'enemy', text: '공격', damage: d });
+  }
+}
+
+/** 한 라운드: 속도가 빠른 쪽부터 행동 → 다음 의도 */
+export function playRound(b: Battle, action: PlayerAction, ctx: BattleCtx): RoundResult {
+  const res: RoundResult = { logs: [], fearDelta: 0, canopyDelta: 0, discovered: [], playerFirst: playerGoesFirst(b) };
+  if (b.over) return res;
+  if (action.type === 'skill' && !canUseSkill(b, action.skill)) return res;
+
+  const order = res.playerFirst ? ['player', 'enemy'] : ['enemy', 'player'];
+  for (const who of order) {
+    if (who === 'player') playerAct(b, action, ctx, res);
+    else enemyAct(b, ctx, res);
+    if (b.e.hp <= 0) {
+      b.over = 'win';
+      return res;
+    }
+    if (b.p.hp <= 0) {
+      b.over = 'lose';
+      return res;
+    }
+  }
+  for (const k of Object.keys(b.cooldowns)) b.cooldowns[k] = Math.max(0, b.cooldowns[k] - 1);
+  if (b.e.blindTurns > 0) b.e.blindTurns -= 1;
+  b.intent = rollIntent(ctx.rng, b.e.monster);
+  b.turn += 1;
+  return res;
+}
+
+/** 간단한 AI로 끝까지 돌린다 (밸런스 시뮬레이션용): 첫 기술로 약점(알면) 또는 몸통을 친다 */
+export function autoBattle(b: Battle, skills: string[], ctx: BattleCtx): Battle {
+  const weak = b.e.monster.parts.find((p) => p.reaction === 'weak')!;
+  while (!b.over && b.turn < 100) {
+    const sk = skills.find((s) => SKILLS[s].kind === 'hit' && canUseSkill(b, s)) ?? 'punch';
+    const r = playRound(b, { type: 'skill', skill: sk, part: weak.id }, ctx);
+    ctx.fear = Math.max(0, Math.min(10, ctx.fear + r.fearDelta));
   }
   return b;
 }
