@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { BALANCE } from '../src/balance';
+import { damage, enemyStats, makeFighter, simulateCombat, stepCombat } from '../src/logic/combat';
+import { ITEM_TEMPLATES, makeItem, rollItemChoices } from '../src/logic/items';
+import { makeRng } from '../src/logic/rng';
+import { rollDoors } from '../src/logic/rooms';
+import { equip, escapeReward, failReward, fallParams, newRun, playerStats, totalWeight, unequip } from '../src/logic/run';
+import { buyUpgrade, defaultSave, loadSave, upgradeCost, writeSave } from '../src/logic/save';
+
+const meta = () => defaultSave();
+
+describe('combat', () => {
+  it('damage is at least 1', () => {
+    expect(damage(2, 10)).toBe(1);
+    expect(damage(10, 0)).toBe(10);
+    expect(damage(10, BALANCE.defenseHalf)).toBe(5);
+  });
+
+  it('stepCombat with a big dt resolves the same attack count as small steps', () => {
+    const a = makeFighter({ hp: 1000, atk: 5, def: 0, speed: 2 });
+    const b = makeFighter({ hp: 1000, atk: 5, def: 0, speed: 1 });
+    const events = stepCombat(a, b, 3);
+    expect(events.filter((e) => e.attacker === 'player')).toHaveLength(6);
+    expect(events.filter((e) => e.attacker === 'enemy')).toHaveLength(3);
+  });
+
+  it('enemies get stronger by floor, elites more', () => {
+    expect(enemyStats(5).hp).toBeGreaterThan(enemyStats(1).hp);
+    expect(enemyStats(5, 1.6).hp).toBeGreaterThan(enemyStats(5).hp);
+  });
+
+  it('a fresh player beats a floor-1 enemy', () => {
+    const p = makeFighter(playerStats(newRun(meta(), 1), meta()));
+    expect(simulateCombat(p, makeFighter(enemyStats(1))).win).toBe(true);
+  });
+});
+
+describe('items and weight', () => {
+  it('heavier templates in a slot are stronger', () => {
+    const swords = ITEM_TEMPLATES.filter((t) => t.slot === 'weapon').map((t) => makeItem(t, 1));
+    const byWeight = [...swords].sort((a, b) => a.weight - b.weight);
+    expect(byWeight.map((s) => s.atk)).toEqual([...byWeight.map((s) => s.atk)].sort((a, b) => a - b));
+  });
+
+  it('rolls distinct items', () => {
+    const items = rollItemChoices(makeRng(3), 4, 3);
+    expect(new Set(items.map((i) => i.name)).size).toBe(3);
+  });
+
+  it('equip replaces the same slot and raises hp; unequip clamps hp', () => {
+    const m = meta();
+    const run = newRun(m, 1);
+    const armor = makeItem(ITEM_TEMPLATES.find((t) => t.name === '판금 갑옷')!, 1);
+    equip(run, m, armor);
+    expect(run.hp).toBe(BALANCE.player.hp + armor.hp);
+    expect(totalWeight(run)).toBe(armor.weight);
+    unequip(run, m, 'armor');
+    expect(run.hp).toBe(BALANCE.player.hp);
+  });
+
+  it('gold adds weight', () => {
+    const run = newRun(meta(), 1);
+    run.gold = BALANCE.loot.goldPerWeight * 3;
+    expect(totalWeight(run)).toBe(3);
+  });
+
+  it('heavier means faster fall and worse steering', () => {
+    const light = fallParams(5, 0);
+    const heavy = fallParams(5, 20);
+    expect(heavy.fallSpeed).toBeGreaterThan(light.fallSpeed);
+    expect(heavy.steerAccel).toBeLessThan(light.steerAccel);
+  });
+
+  it('rewards', () => {
+    const run = newRun(meta(), 1);
+    run.gold = 100;
+    expect(failReward(run)).toBe(20);
+    expect(escapeReward(run)).toBe(100);
+  });
+});
+
+describe('rooms', () => {
+  it('boss floor has only the boss door', () => {
+    expect(rollDoors(makeRng(1), BALANCE.bossFloor)).toEqual(['boss']);
+  });
+
+  it('floor 1 only has combat', () => {
+    expect(rollDoors(makeRng(1), 1)).toEqual(['combat']);
+  });
+
+  it('doors are distinct and balcony is guaranteed after a drought', () => {
+    for (let seed = 0; seed < 50; seed++) {
+      const doors = rollDoors(makeRng(seed), 5, BALANCE.rooms.balconyGuaranteeEvery);
+      expect(new Set(doors).size).toBe(doors.length);
+      expect(doors).toContain('balcony');
+    }
+  });
+});
+
+describe('save', () => {
+  it('round trips and buys upgrades', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    const s = defaultSave();
+    s.gold = upgradeCost('maxHp', 0);
+    expect(buyUpgrade(s, 'maxHp')).toBe(true);
+    expect(s.gold).toBe(0);
+    expect(buyUpgrade(s, 'maxHp')).toBe(false);
+    writeSave(s, storage);
+    expect(loadSave(storage).upgrades.maxHp).toBe(1);
+  });
+});

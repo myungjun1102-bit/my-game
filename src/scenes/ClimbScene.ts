@@ -1,0 +1,453 @@
+import Phaser from 'phaser';
+import { BALANCE } from '../balance';
+import { enemyStats, Fighter, makeFighter, stepCombat } from '../logic/combat';
+import { rollEvent } from '../logic/events';
+import { describeItem, Item, rollItemChoices, Slot, SLOT_LABEL } from '../logic/items';
+import { makeRng, Rng } from '../logic/rng';
+import { enemyMultFor, RoomKind, ROOMS, rollDoors } from '../logic/rooms';
+import {
+  equip,
+  escapeReward,
+  fallParams,
+  heal,
+  playerStats,
+  RunState,
+  totalWeight,
+  unequip,
+} from '../logic/run';
+import { state } from '../state';
+import { Bar, button, COLORS, floatText, H, text, W } from '../ui';
+
+const SLOT_KEYS: Record<Slot, string> = { weapon: 'Q', armor: 'W', charm: 'E' };
+
+interface Fight {
+  kind: RoomKind;
+  p: Fighter;
+  e: Fighter;
+  pRect: Phaser.GameObjects.Rectangle;
+  eRect: Phaser.GameObjects.Rectangle;
+  pBar: Bar;
+  eBar: Bar;
+  done: boolean;
+}
+
+/** 탑 오르기: 방 고르기 → 방 진행(전투·휴식·발코니·상점·이벤트) → 다음 층 */
+export class ClimbScene extends Phaser.Scene {
+  private run!: RunState;
+  private rng!: Rng;
+  /** 지금 화면(단계)에 속한 오브젝트. 단계가 바뀌면 통째로 지운다 */
+  private layer!: Phaser.GameObjects.Container;
+  private hud!: Phaser.GameObjects.Container;
+  private fight: Fight | null = null;
+
+  constructor() {
+    super('Climb');
+  }
+
+  create() {
+    this.input.keyboard?.removeAllListeners();
+    this.run = state.run!;
+    this.rng = makeRng(this.run.seed);
+    this.fight = null;
+    this.hud = this.add.container();
+    this.layer = this.add.container();
+    this.showDoors();
+  }
+
+  // ---------- 공통 ----------
+
+  private clear() {
+    this.fight?.pBar.destroy();
+    this.fight?.eBar.destroy();
+    this.fight = null;
+    this.layer.removeAll(true);
+    this.drawHud();
+  }
+
+  private ui<T extends Phaser.GameObjects.GameObject>(obj: T): T {
+    this.layer.add(obj);
+    return obj;
+  }
+
+  private drawHud() {
+    this.hud.removeAll(true);
+    const r = this.run;
+    const meta = state.meta;
+    const s = playerStats(r, meta);
+    const add = <T extends Phaser.GameObjects.GameObject>(o: T) => (this.hud.add(o), o);
+
+    add(this.add.rectangle(0, 0, W, 56, 0x0d0c12).setOrigin(0));
+    add(text(this, 76, 16, `${r.floor}층 / ${BALANCE.floors}`, 22, COLORS.gold));
+    add(text(this, 200, 8, '체력', 13, COLORS.dim));
+    const hpBg = add(this.add.rectangle(200, 36, 200, 16, 0x000000).setOrigin(0, 0.5).setStrokeStyle(1, 0x555555));
+    add(this.add.rectangle(201, 36, 198 * Phaser.Math.Clamp(r.hp / s.hp, 0, 1), 14, 0x4caf50).setOrigin(0, 0.5));
+    add(text(this, hpBg.x + 100, 36, `${r.hp} / ${s.hp}`, 13, '#fff', 0.5));
+    add(text(this, 420, 8, `공격 ${round1(s.atk)}  방어 ${round1(s.def)}  속도 ${round1(s.speed)}`, 15));
+    add(text(this, 420, 30, `골드 ${r.gold}`, 15, COLORS.gold));
+    const w = totalWeight(r);
+    add(text(this, 540, 30, `무게 ${w}`, 15, weightColor(w)));
+    add(text(this, 640, 30, `낙하산 ${r.canopyMax}`, 15, COLORS.dim));
+
+    // 왼쪽 탑 그림 (층 표시)
+    const top = 80;
+    const h = (H - top - 70) / BALANCE.floors;
+    for (let f = 1; f <= BALANCE.floors; f++) {
+      const y = H - 70 - f * h;
+      const cur = f === r.floor;
+      add(
+        this.add
+          .rectangle(14, y, 40, h - 4, cur ? 0x6b5a2a : f < r.floor ? 0x2a2533 : 0x1a1720)
+          .setOrigin(0)
+          .setStrokeStyle(1, f === BALANCE.bossFloor ? 0x8a3b8a : 0x3a3346),
+      );
+      add(text(this, 34, y + (h - 4) / 2, String(f), 12, cur ? '#fff' : COLORS.dim, 0.5));
+    }
+
+    // 아래 장비 줄
+    add(this.add.rectangle(0, H - 44, W, 44, 0x0d0c12).setOrigin(0));
+    (['weapon', 'armor', 'charm'] as Slot[]).forEach((slot, i) => {
+      const it = r.equipment[slot];
+      const str = it ? `${it.name} (무게 ${it.weight})` : '없음';
+      add(text(this, 76 + i * 290, H - 32, `${SLOT_LABEL[slot]}: ${str}`, 15, it ? COLORS.text : COLORS.dim));
+    });
+  }
+
+  private continueButton(label: string, onClick: () => void, y = 440) {
+    this.ui(button(this, W / 2 + 30, y, 300, 50, label, onClick, { key: 'SPACE', size: 18 }));
+  }
+
+  private nextFloor() {
+    this.run.floor += 1;
+    state.meta.bestFloor = Math.max(state.meta.bestFloor, this.run.floor);
+    this.showDoors();
+  }
+
+  // ---------- 방 고르기 ----------
+
+  private showDoors() {
+    this.clear();
+    const r = this.run;
+    const doors = rollDoors(this.rng, r.floor, r.floorsSinceBalcony);
+    r.floorsSinceBalcony = doors.includes('balcony') ? 0 : r.floorsSinceBalcony + 1;
+
+    this.ui(text(this, W / 2 + 30, 100, '어느 문으로 들어갈까?', 24, COLORS.text, 0.5));
+    const n = doors.length;
+    const dw = 200;
+    const gap = 40;
+    const x0 = W / 2 + 30 - ((n - 1) * (dw + gap)) / 2;
+    doors.forEach((kind, i) => {
+      const info = ROOMS[kind];
+      const x = x0 + i * (dw + gap);
+      const door = this.ui(this.add.rectangle(x, 280, dw, 240, info.color).setStrokeStyle(3, 0xbfb59a));
+      door.setInteractive({ useHandCursor: true }).on('pointerdown', () => this.enterRoom(kind));
+      door.on('pointerover', () => door.setStrokeStyle(4, 0xffffff)).on('pointerout', () => door.setStrokeStyle(3, 0xbfb59a));
+      this.ui(text(this, x, 200, `[${i + 1}]`, 16, COLORS.dim, 0.5));
+      this.ui(text(this, x, 260, info.label, 30, '#fff', 0.5));
+      this.ui(text(this, x, 330, info.hint, 15, '#f0e8d8', 0.5).setAlign('center'));
+      const key = ['ONE', 'TWO', 'THREE', 'FOUR'][i];
+      const handler = () => this.enterRoom(kind);
+      this.input.keyboard?.once(`keydown-${key}`, handler);
+      door.once('destroy', () => this.input.keyboard?.off(`keydown-${key}`, handler));
+    });
+  }
+
+  private enterRoom(kind: RoomKind) {
+    switch (kind) {
+      case 'combat':
+      case 'elite':
+      case 'boss':
+        return this.startFight(kind);
+      case 'rest':
+        return this.showRest();
+      case 'balcony':
+        return this.showEscape(false);
+      case 'shop':
+        return this.showShop();
+      case 'event':
+        return this.showEvent();
+    }
+  }
+
+  // ---------- 전투 ----------
+
+  private startFight(kind: RoomKind) {
+    this.clear();
+    const r = this.run;
+    const ps = playerStats(r, state.meta);
+    const es = enemyStats(r.floor, enemyMultFor(kind));
+    const title = kind === 'boss' ? '탑의 주인' : kind === 'elite' ? '정예 적' : '적';
+    this.ui(text(this, W / 2 + 30, 96, `${ROOMS[kind].label} 방 — ${title}`, 22, COLORS.text, 0.5));
+    this.ui(
+      text(
+        this,
+        W / 2 + 30,
+        128,
+        `적: 체력 ${es.hp} · 공격 ${es.atk} · 방어 ${es.def} · 속도 ${round1(es.speed)}`,
+        14,
+        COLORS.dim,
+        0.5,
+      ),
+    );
+    const size = kind === 'boss' ? 1.6 : kind === 'elite' ? 1.3 : 1;
+    const pRect = this.ui(this.add.rectangle(320, 300, 60, 80, COLORS.player).setStrokeStyle(2, 0xffffff));
+    const eRect = this.ui(
+      this.add.rectangle(680, 300 - (size - 1) * 40, 60 * size, 80 * size, COLORS.enemy).setStrokeStyle(2, 0xffffff),
+    );
+    const pBar = new Bar(this, 260, 220, 120, 14, 0x4caf50);
+    const eBar = new Bar(this, 620, 200 - (size - 1) * 80, 120, 14, 0xd9534f);
+    this.fight = { kind, p: makeFighter(ps, r.hp), e: makeFighter(es), pRect, eRect, pBar, eBar, done: false };
+    pBar.set(r.hp, ps.hp);
+    eBar.set(es.hp, es.hp);
+  }
+
+  update(_time: number, deltaMs: number) {
+    const f = this.fight;
+    if (!f || f.done) return;
+    const events = stepCombat(f.p, f.e, (deltaMs / 1000) * BALANCE.combatTimeScale);
+    for (const ev of events) {
+      const attacker = ev.attacker === 'player' ? f.pRect : f.eRect;
+      const target = ev.attacker === 'player' ? f.eRect : f.pRect;
+      const dir = ev.attacker === 'player' ? 1 : -1;
+      this.tweens.add({ targets: attacker, x: attacker.x + 30 * dir, duration: 70, yoyo: true });
+      target.setFillStyle(0xffffff);
+      this.time.delayedCall(80, () => target.active && target.setFillStyle(target === f.pRect ? COLORS.player : COLORS.enemy));
+      floatText(this, target.x, target.y - target.height / 2, `-${ev.damage}`, ev.attacker === 'player' ? '#ffd966' : '#ff6b6b');
+    }
+    f.pBar.set(f.p.hp, f.p.maxHp);
+    f.eBar.set(f.e.hp, f.e.maxHp);
+    this.run.hp = Math.round(f.p.hp);
+    if (f.p.hp <= 0 || f.e.hp <= 0) {
+      f.done = true;
+      this.time.delayedCall(500, () => (f.p.hp <= 0 ? this.onDeath() : this.onWin(f.kind)));
+    }
+  }
+
+  private onDeath() {
+    this.scene.start('Result', { outcome: 'death' });
+  }
+
+  private onWin(kind: RoomKind) {
+    const r = this.run;
+    const goldMult = kind === 'elite' ? BALANCE.rooms.eliteGoldMult : 1;
+    const g = BALANCE.loot.goldPerFloor * r.floor * goldMult;
+    r.gold += g;
+    heal(r, state.meta, BALANCE.player.healPerFloor);
+    if (kind === 'boss') {
+      r.reachedSummit = true;
+      r.gold += BALANCE.loot.summitBonus;
+      this.showEscape(true, `치료제를 손에 넣었다! 골드 +${g + BALANCE.loot.summitBonus}`);
+      return;
+    }
+    const itemFloor = r.floor + (kind === 'elite' ? BALANCE.rooms.eliteItemFloorBonus : 0);
+    this.showItemChoice(rollItemChoices(this.rng, itemFloor, 3), `승리! 골드 +${g}`);
+  }
+
+  // ---------- 장비 고르기 ----------
+
+  private showItemChoice(items: Item[], headline: string) {
+    this.clear();
+    this.ui(text(this, W / 2 + 30, 92, headline, 22, COLORS.good, 0.5));
+    this.ui(text(this, W / 2 + 30, 124, '장비 하나를 고르자. 같은 자리 장비는 버려진다. 강할수록 무겁다.', 15, COLORS.dim, 0.5));
+    items.forEach((it, i) => this.itemCard(it, 250 + i * 250, 270, String(i + 1), () => this.takeItem(it)));
+    this.continueButton('챙기지 않고 다음 층으로', () => this.nextFloor());
+  }
+
+  private itemCard(it: Item, x: number, y: number, key: string, onPick: () => void, price?: number) {
+    const cur = this.run.equipment[it.slot];
+    const dw = cur ? it.weight - cur.weight : it.weight;
+    const lines = [
+      `${SLOT_LABEL[it.slot]}`,
+      describeItem(it),
+      `무게 ${it.weight}  (${dw >= 0 ? '+' : ''}${dw})`,
+      cur ? `지금: ${cur.name}\n${describeItem(cur)}` : '지금: 없음',
+    ];
+    if (price !== undefined) lines.push(`가격 ${price}골드`);
+    const label = `${it.name}\n\n${lines.join('\n')}`;
+    const enabled = price === undefined || this.run.gold >= price;
+    this.ui(button(this, x, y, 220, 210, label, onPick, { key: keyName(key), size: 14, enabled }));
+  }
+
+  private takeItem(it: Item) {
+    equip(this.run, state.meta, it);
+    this.nextFloor();
+  }
+
+  // ---------- 휴식 ----------
+
+  private showRest() {
+    this.clear();
+    const before = this.run.hp;
+    heal(this.run, state.meta, BALANCE.rooms.restHealRatio);
+    this.drawHud();
+    this.ui(text(this, W / 2 + 30, 200, '모닥불 앞에서 잠시 쉬었다.', 24, COLORS.text, 0.5));
+    this.ui(text(this, W / 2 + 30, 250, `체력 +${this.run.hp - before}`, 22, COLORS.good, 0.5));
+    this.continueButton('다음 층으로', () => this.nextFloor());
+  }
+
+  // ---------- 상점 ----------
+
+  private shopStock: { item: Item; price: number; sold: boolean }[] = [];
+  private shopHealUsed = false;
+
+  private showShop(fresh = true) {
+    this.clear();
+    const cfg = BALANCE.rooms.shop;
+    if (fresh) {
+      this.shopStock = rollItemChoices(this.rng, this.run.floor + 1, cfg.items).map((item) => ({
+        item,
+        price: Math.round(item.value * cfg.priceMult),
+        sold: false,
+      }));
+      this.shopHealUsed = false;
+    }
+    this.ui(text(this, W / 2 + 30, 92, '떠돌이 상인', 22, COLORS.gold, 0.5));
+    this.ui(text(this, W / 2 + 30, 122, '골드를 쓰면 가벼워지지만, 장비를 사면 다시 무거워진다.', 15, COLORS.dim, 0.5));
+    this.shopStock.forEach((s, i) => {
+      if (s.sold) {
+        this.ui(text(this, 230 + i * 220, 260, '팔림', 18, COLORS.dim, 0.5));
+        return;
+      }
+      this.itemCard(
+        s.item,
+        230 + i * 220,
+        260,
+        String(i + 1),
+        () => {
+          if (this.run.gold < s.price) return;
+          this.run.gold -= s.price;
+          s.sold = true;
+          equip(this.run, state.meta, s.item);
+          this.showShop(false);
+        },
+        s.price,
+      );
+    });
+    const healCost = cfg.healCostPerFloor * this.run.floor;
+    this.ui(
+      button(
+        this,
+        W - 120,
+        260,
+        170,
+        90,
+        `회복 30%\n${healCost}골드`,
+        () => {
+          this.run.gold -= healCost;
+          this.shopHealUsed = true;
+          heal(this.run, state.meta, cfg.healRatio);
+          this.showShop(false);
+        },
+        { key: 'FOUR', size: 15, enabled: !this.shopHealUsed && this.run.gold >= healCost },
+      ),
+    );
+    this.continueButton('나가서 다음 층으로', () => this.nextFloor());
+  }
+
+  // ---------- 이벤트 ----------
+
+  private showEvent() {
+    this.clear();
+    const ev = rollEvent(this.rng);
+    this.ui(text(this, W / 2 + 30, 140, ev.title, 28, COLORS.text, 0.5));
+    this.ui(text(this, W / 2 + 30, 200, ev.body, 18, COLORS.dim, 0.5));
+    const resolve = (msg: string) => {
+      this.clear();
+      this.ui(text(this, W / 2 + 30, 140, ev.title, 28, COLORS.text, 0.5));
+      this.ui(text(this, W / 2 + 30, 230, msg, 20, COLORS.gold, 0.5));
+      this.continueButton('다음 층으로', () => this.nextFloor());
+    };
+    this.ui(button(this, W / 2 - 120, 320, 240, 56, ev.acceptLabel, () => resolve(ev.accept(this.run, state.meta, this.rng)), { key: 'ONE' }));
+    this.ui(button(this, W / 2 + 180, 320, 240, 56, '지나친다', () => resolve('그냥 지나쳤다.'), { key: 'TWO' }));
+  }
+
+  // ---------- 발코니 / 옥상: 계속 vs 탈출 ----------
+
+  private showEscape(forced: boolean, headline?: string) {
+    this.clear();
+    const r = this.run;
+    const cx = W / 2 + 30;
+    if (headline) this.ui(text(this, cx, 86, headline, 20, COLORS.good, 0.5));
+    this.ui(
+      text(
+        this,
+        cx,
+        116,
+        forced ? '옥상이다. 이제 뛰어내릴 수밖에 없다.' : '발코니다. 바람이 세다. 여기서 뛰어내릴까?',
+        22,
+        COLORS.text,
+        0.5,
+      ),
+    );
+
+    const w = totalWeight(r);
+    const fp = fallParams(r.floor, w);
+    const steerPct = Math.round(fp.steerFactor * 100);
+    const secs = fp.distance / fp.fallSpeed;
+    this.ui(text(this, 120, 160, '지금 뛰어내리면', 18, COLORS.dim));
+    this.ui(
+      text(
+        this,
+        120,
+        190,
+        [
+          `무게 ${w}  (장비 + 골드 ${BALANCE.loot.goldPerWeight}당 1)`,
+          `낙하 속도 ${Math.round(fp.fallSpeed)}  ·  조작 ${steerPct}%  ·  약 ${Math.round(secs)}초`,
+          `낙하산 내구도 ${r.canopyMax}`,
+          `무사히 착지하면 골드 ${escapeReward(r)} (모은 골드 + 장비 값)`,
+        ].join('\n'),
+        17,
+        weightColor(w),
+      ),
+    );
+
+    // 장비 버리기 (가벼워지지만 장비 값을 잃음)
+    this.ui(text(this, 120, 300, '장비를 버려 가볍게 할 수 있다 (장비 값도 잃음)', 15, COLORS.dim));
+    (['weapon', 'armor', 'charm'] as Slot[]).forEach((slot, i) => {
+      const it = r.equipment[slot];
+      this.ui(
+        button(
+          this,
+          210 + i * 220,
+          350,
+          200,
+          50,
+          it ? `${it.name} 버리기\n무게 -${it.weight} · 값 -${it.value}` : `${SLOT_LABEL[slot]} 없음`,
+          () => {
+            unequip(r, state.meta, slot);
+            this.showEscape(forced, headline);
+          },
+          { key: SLOT_KEYS[slot], size: 13, enabled: !!it },
+        ),
+      );
+    });
+
+    this.ui(
+      button(this, forced ? cx : cx - 170, 450, 300, 56, '낙하산 펴고 뛰어내리기', () => this.scene.start('Fall'), {
+        key: 'J',
+        size: 18,
+        color: 0x1f3a5a,
+      }),
+    );
+    if (!forced) {
+      this.ui(
+        button(this, cx + 170, 450, 300, 56, '한 층 더 오르기', () => this.nextFloor(), {
+          key: 'C',
+          size: 18,
+          color: 0x4a2a1f,
+        }),
+      );
+    }
+  }
+}
+
+function round1(v: number) {
+  return Math.round(v * 10) / 10;
+}
+
+function weightColor(w: number) {
+  return w >= 20 ? COLORS.bad : w >= 10 ? COLORS.gold : COLORS.good;
+}
+
+function keyName(k: string) {
+  return ({ '1': 'ONE', '2': 'TWO', '3': 'THREE', '4': 'FOUR' } as Record<string, string>)[k] ?? k;
+}

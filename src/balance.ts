@@ -1,0 +1,106 @@
+/**
+ * 밸런스 수치는 전부 여기에 모아 둔다.
+ * 값을 바꾸고 브라우저를 새로고침하면 바로 반영된다.
+ */
+export const BALANCE = {
+  /** 탑 높이 (층 수) */
+  floors: 10,
+  /** 마지막 층은 보스 방 하나만 나오고, 이기면 옥상에서 뛰어내려야 한다 */
+  bossFloor: 10,
+
+  /**
+   * 방 단위 분기: 매 층마다 문(방) 몇 개 중 하나를 고른다.
+   * 방 종류: 전투·정예·휴식·발코니(탈출 지점)·상점·이벤트 (2026-12-09 기획 결정)
+   * 방이 하는 일은 src/logic/rooms.ts, 이벤트 내용은 src/logic/events.ts
+   */
+  rooms: {
+    doorsPerFloor: 3,
+    /** 문에 나올 확률 가중치 (0이면 안 나옴) */
+    weights: { combat: 6, elite: 2, rest: 1.2, balcony: 1.5, shop: 1.2, event: 1.5 },
+    /** 이 층부터 등장 */
+    minFloor: { combat: 1, elite: 2, rest: 2, balcony: 2, shop: 3, event: 2 },
+    /** 발코니가 이 층 수 동안 안 나왔으면 다음 층에 하나는 꼭 나온다 */
+    balconyGuaranteeEvery: 3,
+    eliteMult: 1.6,
+    eliteGoldMult: 2,
+    /** 정예 방 보상 장비는 몇 층 위 수준인지 */
+    eliteItemFloorBonus: 1,
+    restHealRatio: 0.35,
+    bossMult: 1.5,
+    shop: {
+      items: 3,
+      /** 장비 가격 = 장비 값 * priceMult */
+      priceMult: 1.5,
+      healCostPerFloor: 8,
+      healRatio: 0.3,
+    },
+  },
+
+  player: {
+    hp: 50,
+    atk: 6,
+    def: 1,
+    /** 초당 공격 횟수 */
+    speed: 1.0,
+    /** 층을 깰 때마다 최대 체력의 몇 %를 회복하는지 */
+    healPerFloor: 0.15,
+  },
+
+  enemy: {
+    hpBase: 22,
+    hpPerFloor: 13,
+    atkBase: 4,
+    atkPerFloor: 2.0,
+    defPerFloor: 0.6,
+    speedBase: 0.8,
+    speedPerFloor: 0.04,
+  },
+
+  /** 방어가 이 값이면 받는 피해가 절반 */
+  defenseHalf: 10,
+
+  /** 전투 화면 배속 (1 = 실제 시간) */
+  combatTimeScale: 1.5,
+
+  loot: {
+    /** 층을 깰 때 얻는 골드 = goldPerFloor * 층 */
+    goldPerFloor: 10,
+    /** 꼭대기(치료제)에 도달했을 때 보너스 골드 */
+    summitBonus: 150,
+    /** 골드 몇 개당 무게 1인지 */
+    goldPerWeight: 40,
+    /** 장비 능력치가 층마다 몇 % 강해지는지 */
+    itemScalePerFloor: 0.25,
+    /** 죽거나 추락했을 때 남는 비율 */
+    keepOnFail: 0.2,
+  },
+
+  fall: {
+    /** 층당 낙하 거리 (픽셀) */
+    distancePerFloor: 420,
+    /** 기본 낙하 속도 (px/s) */
+    baseFallSpeed: 110,
+    /** 무게 1당 추가 낙하 속도 */
+    fallSpeedPerWeight: 9,
+    /** 좌우 가속도 */
+    steerAccel: 1100,
+    /** 좌우 최대 속도 */
+    steerMaxSpeed: 330,
+    /** 무게 1당 조작이 둔해지는 정도 (가속도 = steerAccel / (1 + weight * x)) */
+    steerPenaltyPerWeight: 0.06,
+    /** 장애물 사이 평균 간격 (px). 높은 층일수록 촘촘해진다 */
+    obstacleGapBase: 260,
+    obstacleGapMinPerFloor: 12,
+    /** 낙하산 기본 내구도 (부딪힐 수 있는 횟수) */
+    canopyDurability: 3,
+    /** 부딪힌 뒤 무적 시간 (초) */
+    invulnSeconds: 1.0,
+  },
+
+  upgrades: {
+    maxHp: { label: '최대 체력 +10', perLevel: 10, baseCost: 40, maxLevel: 5 },
+    canopy: { label: '낙하산 내구도 +1', perLevel: 1, baseCost: 60, maxLevel: 3 },
+  },
+} as const;
+
+export type UpgradeId = keyof typeof BALANCE.upgrades;

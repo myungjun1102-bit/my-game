@@ -1,0 +1,23 @@
+{
+  "name": "last-canopy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Last Canopy - 탑 등반 + 낙하산 탈출 로그라이트 (프로토타입)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "sim": "vitest run tests/balance.sim.test.ts --reporter=verbose"
+  },
+  "dependencies": {
+    "phaser": "^3.90.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}
