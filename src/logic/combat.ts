@@ -1,7 +1,7 @@
 import { BALANCE } from '../balance';
 import { Item, PartEffect, Skill, SKILLS, Stats } from './items';
 import { IntentKind, Monster, Part, Reaction, enemyBaseStats } from './monsters';
-import { Rng, pick } from './rng';
+import { Rng } from './rng';
 
 /**
  * 턴제 전투 (GAME_PLAN 5-3): 용사 혼자 vs 적 1마리 (프로토타입).
@@ -133,10 +133,16 @@ export function canUseSkill(b: Battle, id: string): boolean {
   return true;
 }
 
-/** 공포 때문에 노린 부위 대신 다른 부위를 맞힐 확률 */
-export function aimWobbleChance(fear: number): number {
+/** 공포 때문에 적의 다음 행동이 ???로 흐려질 확률 (약점을 아는 적이면 절반) */
+export function intentHideChance(fear: number, knowsWeak: boolean): number {
   const f = BALANCE.fear;
-  return Math.max(0, (fear - f.aimWobbleFrom + 1) * f.aimWobblePer);
+  const c = Math.min(f.intentHideMax, Math.max(0, (fear - f.intentHideFrom + 1) * f.intentHidePer));
+  return knowsWeak ? c / 2 : c;
+}
+
+/** 공포가 아주 높으면 도감에 적어 둔 부위 반응이 떠오르지 않는다 (약점을 아는 적은 예외) */
+export function partsForgotten(fear: number, knowsWeak: boolean): boolean {
+  return fear >= BALANCE.fear.forgetPartsAt && !knowsWeak;
 }
 
 /** 적의 예상 피해 (내 방어 반영) */
@@ -223,18 +229,10 @@ function playerAct(b: Battle, action: PlayerAction, ctx: BattleCtx, res: RoundRe
 
   // 부위 공격 (hit, stun)
   const parts = b.e.monster.parts;
-  let target = parts.find((p) => p.id === action.part) ?? parts[0];
+  const target = parts.find((p) => p.id === action.part) ?? parts[0];
   let weakHit = false;
   for (let i = 0; i < (sk.hits ?? 1) && b.e.hp > 0; i++) {
-    let label = sk.name;
-    if (!sk.precise && parts.length > 1 && ctx.rng() < aimWobbleChance(ctx.fear)) {
-      target = pick(
-        ctx.rng,
-        parts.filter((p) => p.id !== target.id),
-      );
-      label = `${sk.name} (손이 떨려 빗나감)`;
-    }
-    if (hitPart(target, sk.power ?? 1, !!sk.ignoreDef, label) === 'weak') weakHit = true;
+    if (hitPart(target, sk.power ?? 1, !!sk.ignoreDef, sk.name) === 'weak') weakHit = true;
     applyEffect(b, sk.forceEffect ?? target.effect, logs);
   }
   if (weakHit) res.fearDelta -= BALANCE.fear.weakHitReduce;

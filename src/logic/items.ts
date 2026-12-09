@@ -39,8 +39,6 @@ export interface Skill {
   power?: number;
   hits?: number;
   ignoreDef?: boolean;
-  /** 조준 흔들림(공포)의 영향을 받지 않음 */
-  precise?: boolean;
   /** 어느 부위를 때려도 이 효과를 준다 */
   forceEffect?: PartEffect;
   /** 쓴 뒤 다시 쓰기까지 턴 */
@@ -52,7 +50,7 @@ export interface Skill {
 export const SKILLS: Record<string, Skill> = {
   punch: { id: 'punch', name: '주먹', desc: '피해 0.6배', kind: 'hit', power: 0.6 },
   stab2: { id: 'stab2', name: '연속 찌르기', desc: '0.6배 × 2번', kind: 'hit', power: 0.6, hits: 2 },
-  precise: { id: 'precise', name: '정밀 찌르기', desc: '1배 · 공포에도 안 흔들림', kind: 'hit', power: 1, precise: true },
+  precise: { id: 'precise', name: '정밀 찌르기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },
   slash: { id: 'slash', name: '베기', desc: '피해 1배', kind: 'hit', power: 1 },
   thrust: { id: 'thrust', name: '찌르기', desc: '1.5배 · 1턴 쉬어야 함', kind: 'hit', power: 1.5, cooldown: 1 },
   pierce: { id: 'pierce', name: '꿰뚫기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },

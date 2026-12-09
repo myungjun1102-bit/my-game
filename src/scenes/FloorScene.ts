@@ -7,9 +7,9 @@ import {
   Door,
   EXIT_LABEL,
   FloorMap,
+  exitRevealDistance,
   generateFloor,
   knownExitIn,
-  resolveDoor,
   Room,
   visionRadius,
 } from '../logic/floor';
@@ -19,6 +19,7 @@ import { addFear, RunState } from '../logic/run';
 import { drawRunHud } from '../hud';
 import { state } from '../state';
 import { COLORS, floatText, H, text, W } from '../ui';
+import { fearDarkness } from '../fx';
 
 const FLOOR_Y = 440;
 const CEIL_Y = 76;
@@ -29,7 +30,6 @@ type Target =
   | { kind: 'door'; door: Door }
   | { kind: 'content' }
   | { kind: 'exit'; index: number }
-  | { kind: 'fake'; index: number }
   | { kind: 'stairs' };
 
 /**
@@ -57,12 +57,18 @@ export class FloorScene extends Phaser.Scene {
     super('Floor');
   }
 
-  create(data?: { arrived?: 'floor' | 'door' | 'wrongDoor' }) {
+  /** 헛것 (공포가 높으면 어둠 속에 보이는 몬스터 그림자) */
+  private ghost: Phaser.GameObjects.Container | null = null;
+  private ghostTimer = 0;
+
+  create(data?: { arrived?: 'floor' | 'door' }) {
     this.input.keyboard?.removeAllListeners();
     this.run = state.run!;
     this.locked = false;
     this.darkFear = -1;
     this.monster = null;
+    this.ghost = null;
+    this.ghostTimer = 2 + Math.random() * BALANCE.fear.hallucinationGap;
     const r = this.run;
     this.rng = makeRng((r.seed ^ Date.now()) >>> 0);
     if (!r.map || r.map.floor !== r.floor) {
@@ -85,7 +91,7 @@ export class FloorScene extends Phaser.Scene {
     this.cameras.main.fadeIn(150);
     this.prompt = text(this, 0, 0, '', 15, '#fff', 0.5).setStroke('#000', 4).setDepth(60);
 
-    this.dark = this.add.image(0, 0, this.darkTexture(r.fear)).setDepth(50);
+    this.dark = this.add.image(0, 0, fearDarkness(this, r.fear)).setDepth(50);
     this.hud = this.add.container();
     drawRunHud(this, this.hud, r);
     const visited = this.map.rooms.filter((x) => x.visited).length;
@@ -97,11 +103,9 @@ export class FloorScene extends Phaser.Scene {
         ? this.map.bossFloor
           ? `${r.floor}층 — 무언가 거대한 것이 있다`
           : `${r.floor}층`
-        : data?.arrived === 'wrongDoor'
-          ? '…어? 여기가 아닌데. (공포로 길을 잃었다)'
-          : '';
+        : '';
     if (banner) {
-      const t = text(this, W / 2, 140, banner, data?.arrived === 'floor' ? 30 : 20, data?.arrived === 'wrongDoor' ? '#c08ae0' : COLORS.gold, 0.5)
+      const t = text(this, W / 2, 140, banner, 30, COLORS.gold, 0.5)
         .setScrollFactor(0)
         .setDepth(102)
         .setStroke('#000', 5);
@@ -111,22 +115,6 @@ export class FloorScene extends Phaser.Scene {
     const kb = this.input.keyboard!;
     this.keys = { left: kb.addKey('LEFT'), right: kb.addKey('RIGHT'), a: kb.addKey('A'), d: kb.addKey('D') };
     for (const k of ['W', 'UP', 'SPACE', 'E']) kb.on(`keydown-${k}`, () => this.interact());
-  }
-
-  private darkTexture(fear: number): string {
-    const key = `dark-${fear}`;
-    if (this.textures.exists(key)) return key;
-    const size = 2200;
-    const tex = this.textures.createCanvas(key, size, size)!;
-    const ctx = tex.getContext();
-    const rad = visionRadius(fear);
-    const g = ctx.createRadialGradient(size / 2, size / 2, rad * 0.55, size / 2, size / 2, rad);
-    g.addColorStop(0, 'rgba(0,0,0,0)');
-    g.addColorStop(1, 'rgba(5,4,8,0.97)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-    tex.refresh();
-    return key;
   }
 
   private add_<T extends Phaser.GameObjects.GameObject>(o: T): T {
@@ -169,12 +157,7 @@ export class FloorScene extends Phaser.Scene {
 
     this.drawContent();
 
-    rm.exits.forEach((e) => e.revealed && this.drawExit(e.x, EXIT_LABEL[e.type], false));
-    rm.fakes.forEach((f) => {
-      if (f.opened) this.drawWall(f.x);
-      else if (this.run.fear >= f.fearAt && f.marked) this.drawExit(f.x, '가짜 창문', true);
-      else if (this.run.fear >= f.fearAt && f.seen) this.drawExit(f.x, '창문', false);
-    });
+    rm.exits.forEach((e) => e.revealed && this.drawExit(e.x, EXIT_LABEL[e.type]));
   }
 
   private drawContent() {
@@ -217,17 +200,12 @@ export class FloorScene extends Phaser.Scene {
     }
   }
 
-  private drawExit(x: number, label: string, fakeMarked: boolean) {
+  private drawExit(x: number, label: string) {
     const add = this.add_.bind(this);
     add(this.add.rectangle(x, 230, 64, 80, 0x6a8fb8).setStrokeStyle(4, 0x8a7a5a));
     add(this.add.rectangle(x, 230, 4, 80, 0x8a7a5a));
     add(this.add.rectangle(x, 230, 64, 4, 0x8a7a5a));
-    add(text(this, x, 286, label, 13, fakeMarked ? COLORS.bad : '#cfe6ff', 0.5));
-  }
-
-  private drawWall(x: number) {
-    this.add_(this.add.rectangle(x, 230, 64, 80, 0x2a2533).setStrokeStyle(2, 0x3a3346));
-    this.add_(text(this, x, 286, '벽', 12, COLORS.dim, 0.5));
+    add(text(this, x, 286, label, 13, '#cfe6ff', 0.5));
   }
 
   update(_t: number, deltaMs: number) {
@@ -241,7 +219,7 @@ export class FloorScene extends Phaser.Scene {
     this.dark.setPosition(r.playerX, FLOOR_Y - 120);
     if (this.darkFear !== r.fear) {
       this.darkFear = r.fear;
-      this.dark.setTexture(this.darkTexture(r.fear));
+      this.dark.setTexture(fearDarkness(this, r.fear));
     }
 
     // 몬스터에 닿으면 전투
@@ -250,21 +228,17 @@ export class FloorScene extends Phaser.Scene {
       return;
     }
 
-    const reveal = BALANCE.floor.exitRevealDistance;
+    // 공포가 높을수록 더 가까이 가야 보인다
+    const reveal = exitRevealDistance(r.fear);
     rm.exits.forEach((e) => {
       if (!e.revealed && Math.abs(e.x - r.playerX) < reveal) {
         e.revealed = true;
-        this.drawExit(e.x, EXIT_LABEL[e.type], false);
+        this.drawExit(e.x, EXIT_LABEL[e.type]);
         floatText(this, e.x, 190, `${EXIT_LABEL[e.type]}을 찾았다!`, '#cfe6ff', 18);
       }
     });
-    rm.fakes.forEach((f) => {
-      if (r.fear >= f.fearAt && !f.opened && !f.marked && !f.seen && Math.abs(f.x - r.playerX) < reveal) {
-        f.seen = true;
-        this.drawExit(f.x, '창문', false);
-        floatText(this, f.x, 190, '창문을 찾았다!', '#cfe6ff', 18);
-      }
-    });
+
+    this.updateGhost(dt);
 
     this.target = this.findTarget();
     if (this.target) {
@@ -283,8 +257,6 @@ export class FloorScene extends Phaser.Scene {
     if (!rm.done && ['treasure', 'rest', 'shop', 'event'].includes(rm.content) && near(rm.contentX)) return { kind: 'content' };
     const ei = rm.exits.findIndex((e) => e.revealed && near(e.x));
     if (ei >= 0) return { kind: 'exit', index: ei };
-    const fi = rm.fakes.findIndex((f) => !f.opened && this.run.fear >= f.fearAt && (f.seen || f.marked) && near(f.x));
-    if (fi >= 0) return { kind: 'fake', index: fi };
     if (rm.stairsX !== null && Math.abs(rm.stairsX - x) < 70) return { kind: 'stairs' };
     return null;
   }
@@ -298,8 +270,6 @@ export class FloorScene extends Phaser.Scene {
         return { treasure: '[W] 상자 열기', rest: '[W] 쉬기', shop: '[W] 상인과 거래', event: '[W] 살펴보기' }[rm.content as 'treasure'] ?? '';
       case 'exit':
         return `[W] ${EXIT_LABEL[rm.exits[t.index].type]} 열기`;
-      case 'fake':
-        return '[W] 창문 열기';
       case 'stairs':
         if (this.map.bossFloor && !this.map.bossDefeated) return '보스를 쓰러뜨려야 열린다';
         return this.run.floor >= BALANCE.floors ? '[W] 옥상으로' : '[W] 위층으로 (공포 +1)';
@@ -310,23 +280,13 @@ export class FloorScene extends Phaser.Scene {
     if (this.locked || !this.target) return;
     const t = this.target;
     const r = this.run;
-    const rm = this.room;
     if (t.kind === 'door') {
-      const dest = resolveDoor(this.map, t.door, r.fear, this.rng);
-      this.map.current = dest;
-      this.go('Floor', { arrived: dest === t.door.to ? 'door' : 'wrongDoor' });
+      this.map.current = t.door.to;
+      this.go('Floor', { arrived: 'door' });
     } else if (t.kind === 'content') {
       this.go('Room', { mode: 'content' });
     } else if (t.kind === 'exit') {
       this.go('Room', { mode: 'exit', exit: t.index });
-    } else if (t.kind === 'fake') {
-      const f = rm.fakes[t.index];
-      f.opened = true;
-      addFear(r, 1);
-      this.cameras.main.shake(200, 0.006);
-      floatText(this, f.x, 200, '열어 보니 벽이다… (공포 +1)', '#c08ae0', 18);
-      this.drawWall(f.x);
-      drawRunHud(this, this.hud, r);
     } else {
       if (this.map.bossFloor && !this.map.bossDefeated) return;
       if (r.floor >= BALANCE.floors) {
@@ -339,6 +299,42 @@ export class FloorScene extends Phaser.Scene {
       addFear(r, BALANCE.fear.perStairs);
       this.go('Floor', { arrived: 'floor' });
     }
+  }
+
+  /** 헛것: 시야 끝 어둠 속에 몬스터 그림자가 나타났다가, 다가가면 아무것도 없다 */
+  private updateGhost(dt: number) {
+    const r = this.run;
+    const f = BALANCE.fear;
+    if (r.fear < f.hallucinationFrom) return;
+    if (this.ghost) {
+      const dx = Math.abs(this.ghost.x - r.playerX);
+      if (dx < 120 && !this.ghost.getData('fading')) {
+        this.ghost.setData('fading', true);
+        floatText(this, this.ghost.x, FLOOR_Y - 90, '…아무것도 없다', '#c08ae0', 16);
+        this.tweens.add({ targets: this.ghost, alpha: 0, duration: 250, onComplete: () => this.ghost?.destroy() });
+        this.ghost = null;
+      }
+      return;
+    }
+    this.ghostTimer -= dt * (1 + (r.fear - f.hallucinationFrom) * 0.25);
+    if (this.ghostTimer > 0) return;
+    this.ghostTimer = f.hallucinationGap * (0.5 + Math.random());
+    const dist = visionRadius(r.fear) * (0.7 + Math.random() * 0.25);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    let gx = r.playerX + side * dist;
+    if (gx < 60 || gx > this.room.width - 60) gx = r.playerX - side * dist;
+    if (gx < 60 || gx > this.room.width - 60) return;
+    const body = this.add.rectangle(0, 0, 46, 64, 0x0a080c).setStrokeStyle(1, 0x2a1a2a);
+    const e1 = this.add.rectangle(-9, -18, 6, 4, 0xd03030);
+    const e2 = this.add.rectangle(9, -18, 6, 4, 0xd03030);
+    this.ghost = this.add.container(gx, FLOOR_Y - 32, [body, e1, e2]).setDepth(9).setAlpha(0);
+    this.tweens.add({ targets: this.ghost, alpha: 1, duration: 600 });
+    const g = this.ghost;
+    this.time.delayedCall(2600 + Math.random() * 1500, () => {
+      if (this.ghost !== g) return;
+      this.tweens.add({ targets: g, alpha: 0, duration: 500, onComplete: () => g.destroy() });
+      this.ghost = null;
+    });
   }
 
   private go(scene: string, data?: object) {

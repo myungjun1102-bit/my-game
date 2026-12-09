@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BALANCE } from '../src/balance';
-import { aimWobbleChance, autoBattle, canUseSkill, playRound, startBattle } from '../src/logic/combat';
-import { applyWatchtower, generateFloor, resolveDoor, visionRadius } from '../src/logic/floor';
+import { autoBattle, canUseSkill, intentHideChance, partsForgotten, playRound, startBattle } from '../src/logic/combat';
+import { applyWatchtower, exitRevealDistance, generateFloor, visionRadius } from '../src/logic/floor';
 import { makeArmor, makeWeapon, rollItemChoices, WEAPONS } from '../src/logic/items';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
@@ -122,9 +122,13 @@ describe('battle', () => {
     expect(canUseSkill(b, 'potion')).toBe(false);
   });
 
-  it('fear makes aim wobble', () => {
-    expect(aimWobbleChance(0)).toBe(0);
-    expect(aimWobbleChance(10)).toBeGreaterThan(0.4);
+  it('fear hides enemy intents (less for known enemies) and can blank out the bestiary', () => {
+    expect(intentHideChance(0, false)).toBe(0);
+    expect(intentHideChance(10, false)).toBeGreaterThan(0.5);
+    expect(intentHideChance(10, true)).toBeLessThan(intentHideChance(10, false));
+    expect(partsForgotten(10, false)).toBe(true);
+    expect(partsForgotten(10, true)).toBe(false);
+    expect(partsForgotten(2, false)).toBe(false);
   });
 
   it('enemy stats follow the doc curve', () => {
@@ -184,14 +188,12 @@ describe('floor map', () => {
     expect(m.exitCount).toBe(0);
   });
 
-  it('watchtower reveals exits; fear shrinks vision and can misroute doors', () => {
+  it('watchtower reveals exits; fear shrinks vision and how far exits can be spotted', () => {
     const m = generateFloor(7, 4, 2);
     applyWatchtower(m, 1);
     expect(m.rooms.flatMap((r) => r.exits)[0].revealed).toBe(true);
     expect(visionRadius(10)).toBeLessThan(visionRadius(0));
-    const door = m.rooms[0].doors[0];
-    expect(resolveDoor(m, door, 0, () => 0)).toBe(door.to);
-    expect(resolveDoor(m, door, 10, () => 0)).not.toBe(door.to);
+    expect(exitRevealDistance(8)).toBeLessThan(exitRevealDistance(0));
   });
 });
 
@@ -211,11 +213,6 @@ describe('fall and weight', () => {
     expect(canDeploy(run)).toBe(true);
     run.gold += 50;
     expect(canDeploy(run)).toBe(false);
-  });
-
-  it('fear makes the fall wobble', () => {
-    expect(fallParams(5, 0, 'basic', 0).wobble).toBe(0);
-    expect(fallParams(5, 0, 'basic', 8).wobble).toBeGreaterThan(0);
   });
 
   it('rewards', () => {

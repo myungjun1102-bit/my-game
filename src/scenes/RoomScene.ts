@@ -5,7 +5,9 @@ import {
   canUseSkill,
   enemySpeed,
   intentDamage,
+  intentHideChance,
   knowsWeakness,
+  partsForgotten,
   playerGoesFirst,
   PlayerAction,
   playRound,
@@ -76,6 +78,8 @@ interface Fight {
   busy: boolean;
   lastLog: string;
   throwMenu: boolean;
+  /** 공포 때문에 이번 적 행동이 안 보임 */
+  intentHidden: boolean;
 }
 
 /** 층 지도에서 문·탈출구로 들어온 방: 전투, 휴식, 상점, 이벤트, 탈출구(뛰어내리기), 히든 방 */
@@ -216,9 +220,19 @@ export class RoomScene extends Phaser.Scene {
       busy: false,
       lastLog: kind === 'boss' ? `${monster.name}이(가) 나타났다! (공포 +2)` : `${battle.e.name}이(가) 나타났다!`,
       throwMenu: false,
+      intentHidden: false,
     };
+    this.rollIntentHidden();
     drawRunHud(this, this.hud, r);
     this.renderFight();
+  }
+
+  /** 공포가 높으면 적의 다음 행동이 흐려진다 (약점을 아는 적은 덜) */
+  private rollIntentHidden() {
+    const f = this.fight!;
+    const m = f.battle.e.monster;
+    const known = bestiaryEntry(state.meta, m.id).parts;
+    f.intentHidden = this.rng() < intentHideChance(this.run.fear, knowsWeakness(known, m));
   }
 
   private renderFight() {
@@ -238,8 +252,14 @@ export class RoomScene extends Phaser.Scene {
     const it = b.intent;
     const dmg = intentDamage(b);
     const fearGain = knowsWeakness(known, m) ? Math.ceil(BALANCE.combat.fearAttackGain / 2) : BALANCE.combat.fearAttackGain;
-    const intentStr = it === 'attack' ? `공격 ${dmg}` : it === 'fear' ? `공포 공격 ${dmg} · 공포 +${fearGain}` : '낙하산 찢기 (내구 -1)';
-    const color = it === 'tear' ? COLORS.bad : it === 'fear' ? '#c08ae0' : COLORS.text;
+    const intentStr = f.intentHidden
+      ? '??? (공포로 읽을 수 없다)'
+      : it === 'attack'
+        ? `공격 ${dmg}`
+        : it === 'fear'
+          ? `공포 공격 ${dmg} · 공포 +${fearGain}`
+          : '낙하산 찢기 (내구 -1)';
+    const color = f.intentHidden ? '#7a5a8a' : it === 'tear' ? COLORS.bad : it === 'fear' ? '#c08ae0' : COLORS.text;
     add(text(this, 560, 96, `다음: ${intentStr}`, 16, color, 0.5));
     const tags: string[] = [];
     if (b.e.blindTurns > 0) tags.push(`눈 멂 ${b.e.blindTurns}`);
@@ -253,20 +273,22 @@ export class RoomScene extends Phaser.Scene {
       text(this, 230, 330, `속도 ${b.p.speed} vs ${enemySpeed(b)}\n${first ? '내가 먼저' : '적이 먼저'}`, 14, first ? COLORS.good : COLORS.bad, 0.5).setAlign('center'),
     );
 
-    // 부위 고르기 (도감에 기록된 반응 표시)
+    // 부위 고르기 (도감에 기록된 반응 표시. 공포가 아주 높으면 떠오르지 않는다)
+    const forgotten = partsForgotten(this.run.fear, knowsWeakness(known, m));
     add(text(this, 800, 120, '노릴 부위', 14, COLORS.dim, 0.5));
     m.parts.forEach((p, i) => {
       const rx = known[p.id];
-      const label = `${p.name}  ${rx ? REACTION_LABEL[rx] : '?'}`;
+      const shown = forgotten ? undefined : rx;
+      const label = `${p.name}  ${shown ? REACTION_LABEL[shown] : '?'}`;
       add(
         button(this, 800, 160 + i * 48, 200, 40, label, () => {
           f.target = p.id;
           this.renderFight();
-        }, { key: PART_KEYS[i], size: 14, selected: f.target === p.id, color: rx === 'weak' ? 0x4a2a1a : undefined }),
+        }, { key: PART_KEYS[i], size: 14, selected: f.target === p.id, color: shown === 'weak' ? 0x4a2a1a : undefined }),
       );
     });
-    if (this.run.fear >= BALANCE.fear.aimWobbleFrom) {
-      add(text(this, 800, 160 + m.parts.length * 48, '공포로 손이 떨린다', 12, '#c08ae0', 0.5));
+    if (forgotten) {
+      add(text(this, 800, 160 + m.parts.length * 48, '공포로 머리가 하얘졌다\n(도감 기록이 떠오르지 않는다)', 12, '#c08ae0', 0.5).setAlign('center'));
     }
 
     add(text(this, CX, 384, `${b.turn}턴 · ${f.lastLog}`, 14, COLORS.dim, 0.5).setWordWrapWidth(900).setAlign('center'));
@@ -384,6 +406,7 @@ export class RoomScene extends Phaser.Scene {
       drawRunHud(this, this.hud, r);
       f.lastLog = summary;
       f.busy = false;
+      this.rollIntentHidden();
       if (f.battle.over) {
         f.pBar.set(f.battle.p.hp, f.battle.p.maxHp);
         f.eBar.set(f.battle.e.hp, f.battle.e.maxHp);
@@ -589,12 +612,12 @@ export class RoomScene extends Phaser.Scene {
 
     const cn = canopyInfo(r.canopy);
     const w = totalWeight(r);
-    const fp = fallParams(r.floor, w, r.canopy, r.fear);
+    const fp = fallParams(r.floor, w, r.canopy);
     const lines = [
       `무게 ${w}kg / 적정 ${cn.optimal}kg  (펼 수 있는 최대 ${maxDeployWeight(r.canopy)}kg)`,
       `낙하 속도 ${Math.round(fp.fallSpeed)} · 조작 ${Math.round(fp.steerFactor * 100)}% · 약 ${Math.round(fp.distance / fp.fallSpeed)}초`,
       `낙하산 내구도 ${r.canopyDur} / ${cn.durability}${r.canopyDur === 0 ? '  ← 한 번만 맞아도 추락!' : ''}`,
-      r.fear >= BALANCE.fear.fallWobbleFrom ? `공포 ${r.fear}: 낙하 조작이 흔들린다` : `공포 ${r.fear}`,
+      r.fear >= 3 ? `공포 ${r.fear}: 낙하 중에도 앞이 어둡다` : `공포 ${r.fear}`,
       `무사히 착지하면 금화 ${escapeReward(r)} (모은 금화 + 장비 값)`,
     ];
     const over = w > cn.optimal;

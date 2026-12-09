@@ -143,8 +143,8 @@ export function gearValue(run: RunState): number {
   return Object.values(run.equipment).reduce((s, it) => s + (it?.value ?? 0), 0);
 }
 
-/** 낙하 구간에서 쓰는 값 (무게·낙하산·공포에 따라 바뀜) */
-export function fallParams(floor: number, weight: number, canopy: CanopyId = 'basic', fear = 0) {
+/** 낙하 구간에서 쓰는 값 (무게·낙하산에 따라 바뀜) */
+export function fallParams(floor: number, weight: number, canopy: CanopyId = 'basic') {
   const f = BALANCE.fall;
   const c = canopyInfo(canopy);
   const over = Math.max(0, weight - c.optimal);
@@ -156,8 +156,6 @@ export function fallParams(floor: number, weight: number, canopy: CanopyId = 'ba
     steerAccel: f.steerAccel * steerFactor,
     steerMaxSpeed: f.steerMaxSpeed * Math.sqrt(steerFactor),
     steerFactor,
-    /** 공포가 높으면 조작이 흔들린다 (0이면 안 흔들림) */
-    wobble: Math.max(0, fear - BALANCE.fear.fallWobbleFrom + 1) * 60,
   };
 }
 

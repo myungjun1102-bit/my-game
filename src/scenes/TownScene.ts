@@ -9,7 +9,7 @@ const BUILDINGS: { id: BuildingId; name: string; desc: (lv: number) => string }[
   { id: 'apothecary', name: '약방', desc: (lv) => `최대 체력 +${BALANCE.town.apothecaryHp[lv] ?? BALANCE.town.apothecaryHp[2]}` },
   { id: 'smithy', name: '대장간', desc: (lv) => `시작 무기: ${{ common: '일반', rare: '희귀', legend: '전설' }[BALANCE.town.smithyStartWeapon[Math.min(lv + 1, 3)]]} 검` },
   { id: 'workshop', name: '낙하산 공방', desc: (lv) => `${['튼튼한', '넓은', '날렵한'][Math.min(lv, 2)]} 낙하산 해금` },
-  { id: 'watchtower', name: '망루', desc: (lv) => (lv >= 2 ? '가짜 창문까지 표시' : `층마다 탈출구 ${BALANCE.town.watchtowerReveal[lv]}개 미리 표시`) },
+  { id: 'watchtower', name: '망루', desc: (lv) => `층마다 탈출구 ${BALANCE.town.watchtowerReveal[Math.min(lv, 2)]}개 미리 표시` },
 ];
 
 const VILLAGE = [

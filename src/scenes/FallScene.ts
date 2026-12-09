@@ -5,6 +5,7 @@ import { makeRng, Rng } from '../logic/rng';
 import { gustAccel, rollWeather, WEATHERS, WeatherKind, weatherIntensity } from '../logic/weather';
 import { state } from '../state';
 import { COLORS, H, text, W } from '../ui';
+import { fearDarkness } from '../fx';
 
 const WALL = 90; // 왼쪽 탑 벽 너비
 const PLAYER_Y = 150;
@@ -55,9 +56,8 @@ export class FallScene extends Phaser.Scene {
   private gust: { dir: number; warn: number; left: number; sign?: Phaser.GameObjects.Text } | null = null;
   private bolt: { x: number; warn: number; col: Phaser.GameObjects.Rectangle } | null = null;
 
-  /** 공포로 인한 조작 흔들림 */
-  private wobbleAcc = 0;
-  private wobbleTimer = 0;
+  /** 공포 시야 (어둠) */
+  private dark: Phaser.GameObjects.Image | null = null;
 
   private altFill!: Phaser.GameObjects.Rectangle;
   private durText!: Phaser.GameObjects.Text;
@@ -71,9 +71,7 @@ export class FallScene extends Phaser.Scene {
     this.run = state.run!;
     this.rng = makeRng(this.run.seed ^ 0x5eed ^ (this.run.floor * 31));
     this.weight = totalWeight(this.run);
-    this.params = fallParams(this.run.floor, this.weight, this.run.canopy, this.run.fear);
-    this.wobbleAcc = 0;
-    this.wobbleTimer = 0;
+    this.params = fallParams(this.run.floor, this.weight, this.run.canopy);
     this.weather = this.run.weather ?? rollWeather(this.rng);
     this.run.weather = this.weather;
     this.intensity = weatherIntensity(this.run.floor);
@@ -110,6 +108,9 @@ export class FallScene extends Phaser.Scene {
     for (let i = 0; i < 12; i++) this.wallLines.push(this.add.rectangle(0, i * 50, WALL, 3, 0x3a3346).setOrigin(0));
     this.fx = this.add.container();
 
+    // 공포가 높으면 낙하 중에도 앞이 어둡다 (멀리 있는 날씨가 늦게 보임)
+    this.dark = this.run.fear >= 3 ? this.add.image(this.x, PLAYER_Y + 60, fearDarkness(this, this.run.fear)).setDepth(15) : null;
+
     this.canopy = this.add.rectangle(this.x, PLAYER_Y - 26, 70, 16, 0xe8e2d0).setStrokeStyle(2, 0x000000).setDepth(10);
     this.body = this.add.rectangle(this.x, PLAYER_Y, 16, 22, COLORS.player).setDepth(10);
 
@@ -133,10 +134,9 @@ export class FallScene extends Phaser.Scene {
     text(this, W - 30, H - 64, '땅', 13, COLORS.dim, 0.5);
 
     const info = WEATHERS[this.weather];
-    const p0 = this.params;
     text(this, WALL + 16, 12, `무게 ${this.weight}kg / 적정 ${canopyInfo(this.run.canopy).optimal}kg · 낙하 속도 ${Math.round(this.params.fallSpeed)} · 조작 ${Math.round(this.params.steerFactor * 100)}%`, 15).setStroke('#000', 3);
     this.durText = text(this, WALL + 16, 36, '', 15, COLORS.gold).setStroke('#000', 3);
-    text(this, WALL + 16, 60, `날씨: ${info.label}${p0.wobble > 0 ? ' · 공포로 손이 떨린다' : ''}`, 15, info.color).setStroke('#000', 3);
+    text(this, WALL + 16, 60, `날씨: ${info.label}${this.run.fear >= 3 ? ' · 공포로 앞이 어둡다' : ''}`, 15, info.color).setStroke('#000', 3);
     text(this, WALL + 16, H - 28, '← → 또는 A D 로 피하기', 14, COLORS.dim).setStroke('#000', 3);
     this.updateDurText();
     for (const o of this.children.list.slice(hudStart)) (o as unknown as Phaser.GameObjects.Components.Depth).setDepth(20);
@@ -171,14 +171,6 @@ export class FallScene extends Phaser.Scene {
     const right = this.keys.right.isDown || this.keys.d.isDown;
     const input = (right ? 1 : 0) - (left ? 1 : 0);
     this.vx += input * p.steerAccel * dt;
-    if (p.wobble > 0) {
-      this.wobbleTimer -= dt;
-      if (this.wobbleTimer <= 0) {
-        this.wobbleTimer = 0.4 + this.rng() * 0.4;
-        this.wobbleAcc = (this.rng() * 2 - 1) * p.wobble * 3;
-      }
-      this.vx += this.wobbleAcc * dt;
-    }
     if (input === 0 && !this.gust?.left) this.vx *= Math.pow(0.02, dt); // 손을 떼면 서서히 멈춤
     if (this.gust && this.gust.warn <= 0 && this.gust.left > 0) {
       this.vx += this.gust.dir * gustAccel(this.run.floor, this.weight) * dt;
@@ -194,6 +186,7 @@ export class FallScene extends Phaser.Scene {
     }
     this.canopy.x = this.x;
     this.body.x = this.x;
+    this.dark?.setX(this.x);
     this.canopy.rotation = Phaser.Math.Clamp(-this.vx / 1200, -0.3, 0.3);
 
     // 떨어지기 = 세상이 위로 올라간다

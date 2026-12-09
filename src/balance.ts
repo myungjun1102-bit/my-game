@@ -85,16 +85,23 @@ export const BALANCE = {
     /** 시야 반경(px): 공포 0일 때 ~ 10일 때 */
     visionMax: 700,
     visionMin: 150,
-    /** 가짜 창문이 생기는 공포 (첫 번째, 두 번째) */
-    fakeWindowAt: [4, 7],
-    /** 이 공포 이상이면 문이 엉뚱한 방으로 이어질 때가 있다 */
-    doorShuffleAt: 6,
-    doorShuffleChance: 0.35,
-    /** 조준이 흔들리기 시작하는 공포, 1당 빗나갈 확률 */
-    aimWobbleFrom: 4,
-    aimWobblePer: 0.08,
-    /** 낙하 조작이 흔들리기 시작하는 공포 */
-    fallWobbleFrom: 4,
+    /**
+     * 공포 = 정보가 사라진다 (2026-12-09 사용자 결정. 맵은 바뀌지 않는다)
+     * - 시야가 좁아지고, 숨은 탈출구는 더 가까이 가야 보인다
+     * - 전투에서 적의 다음 행동이 ???로 흐려진다 (도감에 약점이 기록된 적은 덜)
+     * - 공포가 아주 높으면 도감에 적어 둔 부위 반응도 떠오르지 않는다
+     * - 어둠 속에 헛것(몬스터 그림자)이 보였다 사라진다
+     */
+    /** 공포 1당 탈출구가 보이는 거리 감소 비율 */
+    revealShrinkPerFear: 0.06,
+    intentHideFrom: 3,
+    intentHidePer: 0.12,
+    intentHideMax: 0.8,
+    /** 이 공포 이상이면 부위 반응(도감)이 떠오르지 않는다 */
+    forgetPartsAt: 8,
+    /** 헛것이 보이기 시작하는 공포, 평균 간격(초) */
+    hallucinationFrom: 3,
+    hallucinationGap: 6,
   },
 
   loot: {
@@ -218,8 +225,8 @@ export const BALANCE = {
     workshopUnlocks: ['sturdy', 'wide', 'nimble'],
     /** 대장간: 단계별 시작 무기(검) 등급 (0단계부터) */
     smithyStartWeapon: ['common', 'rare', 'rare', 'legend'],
-    /** 망루: 층에 들어설 때 지도에 미리 표시되는 탈출구 수 (3단계는 가짜 창문도 구별) */
-    watchtowerReveal: [1, 2, 2],
+    /** 망루: 층에 들어서면 미리 표시되는 탈출구 수 */
+    watchtowerReveal: [1, 2, 3],
   },
 } as const;
 

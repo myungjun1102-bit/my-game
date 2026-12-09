@@ -7,7 +7,7 @@ import { makeRng, Rng } from './rng';
  * - 문은 방의 왼쪽 끝·오른쪽 끝, 또는 그 사이 중간 어딘가(벽 문)에 있다.
  * - 방마다 몬스터·보물·휴식·상점·이벤트가 있거나 비어 있다. 계단은 한 방에만 있다.
  * - 탈출구(창문·발코니·벽 틈)는 층 전체에 0~2개 숨어 있고 가까이 가야 보인다.
- * - 공포가 높으면 가짜 창문이 생기고, 문이 엉뚱한 방으로 이어질 때가 있다.
+ * - 공포는 맵을 바꾸지 않는다. 시야와 정보가 줄어들 뿐이다 (FloorScene, RoomScene).
  */
 export type ExitType = 'window' | 'balcony' | 'crack';
 export const EXIT_LABEL: Record<ExitType, string> = { window: '창문', balcony: '발코니', crack: '벽 틈' };
@@ -42,14 +42,6 @@ export interface Exit {
   revealed: boolean;
 }
 
-export interface FakeWindow {
-  x: number;
-  fearAt: number;
-  opened: boolean;
-  seen: boolean;
-  marked: boolean;
-}
-
 export interface Room {
   id: number;
   width: number;
@@ -64,7 +56,6 @@ export interface Room {
   /** 계단 방이면 계단 위치 */
   stairsX: number | null;
   exits: Exit[];
-  fakes: FakeWindow[];
   visited: boolean;
 }
 
@@ -109,7 +100,7 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
   const rooms: Room[] = [];
   for (let i = 0; i < n; i++) {
     const width = Math.round(f.roomWidthMin + rng() * (f.roomWidthMax - f.roomWidthMin));
-    rooms.push({ id: i, width, doors: [], content: 'empty', done: false, contentX: 0, stairsX: null, exits: [], fakes: [], visited: false });
+    rooms.push({ id: i, width, doors: [], content: 'empty', done: false, contentX: 0, stairsX: null, exits: [], visited: false });
   }
 
   // 방 잇기: 새 방을 빈 문 자리가 있는 기존 방에 붙인다 (나무 모양 + 가끔 고리)
@@ -169,7 +160,7 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
   }
 
   // 내용물·계단 위치 (문·가운데와 겹치지 않게)
-  const taken = (r: Room) => [r.width / 2, ...r.doors.map((d) => d.x), ...(r.stairsX ? [r.stairsX] : []), ...r.exits.map((e) => e.x), ...r.fakes.map((x) => x.x)];
+  const taken = (r: Room) => [r.width / 2, ...r.doors.map((d) => d.x), ...(r.stairsX ? [r.stairsX] : []), ...r.exits.map((e) => e.x)];
   const spot = (r: Room, gap = 110): number | null => {
     for (let t = 0; t < 40; t++) {
       const x = Math.round(130 + rng() * (r.width - 260));
@@ -195,13 +186,6 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
     const x = spot(r);
     if (x !== null) r.exits.push({ x, type: types[Math.floor(rng() * types.length)], revealed: false });
   }
-  if (!isBoss) {
-    for (const fearAt of BALANCE.fear.fakeWindowAt) {
-      const r = rooms[Math.floor(rng() * n)];
-      const x = spot(r);
-      if (x !== null) r.fakes.push({ x, fearAt, opened: false, seen: false, marked: false });
-    }
-  }
   return { floor, rooms, current: 0, bossFloor: isBoss, bossDefeated: false, exitCount: rooms.reduce((s, r) => s + r.exits.length, 0) };
 }
 
@@ -209,12 +193,11 @@ export function currentRoom(map: FloorMap): Room {
   return map.rooms[map.current];
 }
 
-/** 망루: 층에 들어서면 탈출구 몇 개를 미리 표시 (3단계는 가짜 창문도 표시) */
+/** 망루: 층에 들어서면 탈출구 몇 개를 미리 표시 */
 export function applyWatchtower(map: FloorMap, level: number): void {
   if (level <= 0) return;
   const n = BALANCE.town.watchtowerReveal[level - 1];
   map.rooms.flatMap((r) => r.exits).slice(0, n).forEach((e) => (e.revealed = true));
-  if (level >= 3) map.rooms.forEach((r) => r.fakes.forEach((f) => (f.marked = true)));
 }
 
 /** 이 방에 탈출구가 표시돼 있는지 (문 표지에 보여 줌) */
@@ -222,14 +205,9 @@ export function knownExitIn(room: Room): boolean {
   return room.exits.some((e) => e.revealed);
 }
 
-/** 문을 지나면 실제로 어느 방에 도착하는지. 공포가 높으면 엉뚱한 방으로 이어질 때가 있다 */
-export function resolveDoor(map: FloorMap, door: Door, fear: number, rng: () => number): number {
-  const f = BALANCE.fear;
-  if (fear >= f.doorShuffleAt && rng() < f.doorShuffleChance) {
-    const others = map.rooms.filter((r) => r.id !== map.current && r.id !== door.to);
-    if (others.length) return others[Math.floor(rng() * others.length)].id;
-  }
-  return door.to;
+/** 공포가 높을수록 탈출구가 더 가까이 가야 보인다 */
+export function exitRevealDistance(fear: number): number {
+  return BALANCE.floor.exitRevealDistance * Math.max(0.4, 1 - fear * BALANCE.fear.revealShrinkPerFear);
 }
 
 /** 공포에 따른 시야 반경 */
