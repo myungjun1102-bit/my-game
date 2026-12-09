@@ -59,8 +59,23 @@ export const BALANCE = {
   /** 방어가 이 값이면 받는 피해가 절반 */
   defenseHalf: 10,
 
-  /** 전투 화면 배속 (1 = 실제 시간) */
-  combatTimeScale: 1.5,
+  /** 턴제 전투 (임시 규칙) */
+  combat: {
+    /** 적이 다음 행동을 고를 확률 가중치 */
+    intentWeights: { attack: 6, heavy: 2.5, guard: 1.5 },
+    heavyMult: 1.8,
+    /** 적이 방어 태세일 때 내 공격 피해 배율 */
+    enemyGuardMult: 0.5,
+    /** 내가 방어할 때 받는 피해 배율 */
+    playerGuardMult: 0.3,
+    startSp: 1,
+    maxSp: 3,
+    skillCost: 2,
+    skillMult: 2,
+    /** 속도 1 초과분당 연속 공격 확률 */
+    doubleHitPerSpeed: 0.5,
+    maxDoubleHit: 0.6,
+  },
 
   loot: {
     /** 층을 깰 때 얻는 골드 = goldPerFloor * 층 */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BALANCE } from '../src/balance';
-import { damage, enemyStats, makeFighter, simulateCombat, stepCombat } from '../src/logic/combat';
+import { autoBattle, canUse, damage, enemyStats, playTurn, startBattle } from '../src/logic/combat';
 import { ITEM_TEMPLATES, makeItem, rollItemChoices } from '../src/logic/items';
 import { makeRng } from '../src/logic/rng';
 import { rollDoors } from '../src/logic/rooms';
@@ -16,12 +16,24 @@ describe('combat', () => {
     expect(damage(10, BALANCE.defenseHalf)).toBe(5);
   });
 
-  it('stepCombat with a big dt resolves the same attack count as small steps', () => {
-    const a = makeFighter({ hp: 1000, atk: 5, def: 0, speed: 2 });
-    const b = makeFighter({ hp: 1000, atk: 5, def: 0, speed: 1 });
-    const events = stepCombat(a, b, 3);
-    expect(events.filter((e) => e.attacker === 'player')).toHaveLength(6);
-    expect(events.filter((e) => e.attacker === 'enemy')).toHaveLength(3);
+  it('a turn: player acts, then the enemy does what it announced', () => {
+    const b = startBattle({ hp: 100, atk: 10, def: 0, speed: 1 }, 100, { hp: 100, atk: 10, def: 0, speed: 1 }, makeRng(1));
+    b.intent = { kind: 'heavy', power: 18 };
+    const log = playTurn(b, 'guard', makeRng(1));
+    expect(log.map((l) => l.actor)).toEqual(['player', 'enemy']);
+    expect(b.p.hp).toBe(100 - Math.round(18 * BALANCE.combat.playerGuardMult));
+    expect(b.sp).toBe(BALANCE.combat.startSp + 1);
+  });
+
+  it('skill needs SP and ignores an enemy guard', () => {
+    const b = startBattle({ hp: 100, atk: 10, def: 0, speed: 1 }, 100, { hp: 100, atk: 10, def: 0, speed: 1 }, makeRng(1));
+    b.sp = 0;
+    expect(canUse(b, 'skill')).toBe(false);
+    expect(playTurn(b, 'skill', makeRng(1))).toEqual([]);
+    b.sp = BALANCE.combat.skillCost;
+    b.intent = { kind: 'guard', power: 0 };
+    playTurn(b, 'skill', makeRng(1));
+    expect(b.e.hp).toBe(100 - 10 * BALANCE.combat.skillMult);
   });
 
   it('enemies get stronger by floor, elites more', () => {
@@ -30,8 +42,9 @@ describe('combat', () => {
   });
 
   it('a fresh player beats a floor-1 enemy', () => {
-    const p = makeFighter(playerStats(newRun(meta(), 1), meta()));
-    expect(simulateCombat(p, makeFighter(enemyStats(1))).win).toBe(true);
+    const ps = playerStats(newRun(meta(), 1), meta());
+    const rng = makeRng(2);
+    expect(autoBattle(startBattle(ps, ps.hp, enemyStats(1), rng), rng).over).toBe('win');
   });
 });
 

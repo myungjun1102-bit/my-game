@@ -1,6 +1,17 @@
 import Phaser from 'phaser';
 import { BALANCE } from '../balance';
-import { enemyStats, Fighter, makeFighter, stepCombat } from '../logic/combat';
+import {
+  Action,
+  ACTION_LABEL,
+  Battle,
+  canUse,
+  damage,
+  doubleHitChance,
+  enemyStats,
+  INTENT_LABEL,
+  playTurn,
+  startBattle,
+} from '../logic/combat';
 import { rollEvent } from '../logic/events';
 import { describeItem, Item, rollItemChoices, Slot, SLOT_LABEL } from '../logic/items';
 import { makeRng, Rng } from '../logic/rng';
@@ -27,13 +38,15 @@ const SLOT_KEYS: Record<Slot, string> = { weapon: 'Q', armor: 'W', charm: 'E' };
 
 interface Fight {
   kind: RoomKind;
-  p: Fighter;
-  e: Fighter;
+  battle: Battle;
   pRect: Phaser.GameObjects.Rectangle;
   eRect: Phaser.GameObjects.Rectangle;
   pBar: Bar;
   eBar: Bar;
-  done: boolean;
+  /** 턴마다 다시 그리는 부분 */
+  dyn: Phaser.GameObjects.Container;
+  busy: boolean;
+  lastLog: string;
 }
 
 /** 탑 오르기: 방 고르기 → 방 진행(전투·휴식·발코니·상점·이벤트) → 다음 층 */
@@ -222,7 +235,7 @@ export class ClimbScene extends Phaser.Scene {
     }
   }
 
-  // ---------- 전투 ----------
+  // ---------- 전투 (턴제) ----------
 
   private startFight(kind: RoomKind, titleOverride?: string) {
     this.clear();
@@ -230,50 +243,97 @@ export class ClimbScene extends Phaser.Scene {
     const ps = playerStats(r, state.meta);
     const es = enemyStats(r.floor, enemyMultFor(kind));
     const title = kind === 'boss' ? '탑의 주인' : kind === 'elite' ? '정예 적' : '적';
-    this.ui(text(this, W / 2 + 30, 96, titleOverride ?? `${ROOMS[kind].label} 방 — ${title}`, 22, COLORS.text, 0.5));
+    this.ui(text(this, W / 2 + 30, 86, titleOverride ?? `${ROOMS[kind].label} 방 — ${title}`, 22, COLORS.text, 0.5));
     this.ui(
-      text(
-        this,
-        W / 2 + 30,
-        128,
-        `적: 체력 ${es.hp} · 공격 ${es.atk} · 방어 ${es.def} · 속도 ${round1(es.speed)}`,
-        14,
-        COLORS.dim,
-        0.5,
-      ),
+      text(this, W / 2 + 30, 116, `적: 체력 ${es.hp} · 공격 ${es.atk} · 방어 ${es.def}`, 14, COLORS.dim, 0.5),
     );
     const size = kind === 'boss' ? 1.6 : kind === 'elite' ? 1.3 : 1;
-    const pRect = this.ui(this.add.rectangle(320, 300, 60, 80, COLORS.player).setStrokeStyle(2, 0xffffff));
+    const pRect = this.ui(this.add.rectangle(330, 290, 60, 80, COLORS.player).setStrokeStyle(2, 0xffffff));
     const eRect = this.ui(
-      this.add.rectangle(680, 300 - (size - 1) * 40, 60 * size, 80 * size, COLORS.enemy).setStrokeStyle(2, 0xffffff),
+      this.add.rectangle(690, 290 - (size - 1) * 40, 60 * size, 80 * size, COLORS.enemy).setStrokeStyle(2, 0xffffff),
     );
-    const pBar = new Bar(this, 260, 220, 120, 14, 0x4caf50);
-    const eBar = new Bar(this, 620, 200 - (size - 1) * 80, 120, 14, 0xd9534f);
-    this.fight = { kind, p: makeFighter(ps, r.hp), e: makeFighter(es), pRect, eRect, pBar, eBar, done: false };
-    pBar.set(r.hp, ps.hp);
-    eBar.set(es.hp, es.hp);
+    const pBar = new Bar(this, 270, 214, 120, 14, 0x4caf50);
+    const eBar = new Bar(this, 630, 214 - (size - 1) * 80, 120, 14, 0xd9534f);
+    const battle = startBattle(ps, r.hp, es, this.rng);
+    const dyn = this.ui(this.add.container());
+    this.fight = { kind, battle, pRect, eRect, pBar, eBar, dyn, busy: false, lastLog: '무엇을 할까?' };
+    this.renderFight();
   }
 
-  update(_time: number, deltaMs: number) {
+  /** 턴마다 바뀌는 부분 (적 예고, 기력, 버튼, 기록) */
+  private renderFight() {
+    const f = this.fight!;
+    const b = f.battle;
+    f.dyn.removeAll(true);
+    const add = <T extends Phaser.GameObjects.GameObject>(o: T) => (f.dyn.add(o), o);
+    f.pBar.set(b.p.hp, b.p.maxHp);
+    f.eBar.set(b.e.hp, b.e.maxHp);
+
+    // 적의 다음 행동 예고
+    const it = b.intent;
+    const expected = it.kind === 'guard' ? '' : ` ${damage(it.power, b.p.def)}`;
+    const color = it.kind === 'heavy' ? COLORS.bad : it.kind === 'guard' ? '#8fc3e8' : COLORS.text;
+    add(text(this, f.eBar.left + 60, f.eRect.y - f.eRect.height / 2 - 58, `다음: ${INTENT_LABEL[it.kind]}${expected}`, 17, color, 0.5));
+
+    // 기력
+    const c = BALANCE.combat;
+    add(text(this, 330, 342, `기력 ${'●'.repeat(b.sp)}${'○'.repeat(c.maxSp - b.sp)}`, 18, COLORS.gold, 0.5));
+    add(text(this, W / 2 + 30, 384, `${b.turn}턴 · ${f.lastLog}`, 16, COLORS.dim, 0.5));
+
+    const dh = Math.round(doubleHitChance(b.p.speed) * 100);
+    const actions: { a: Action; desc: string }[] = [
+      { a: 'attack', desc: `기력 +1${dh > 0 ? ` · 연속 ${dh}%` : ''}` },
+      { a: 'guard', desc: `받는 피해 ${Math.round((1 - c.playerGuardMult) * 100)}% 감소 · 기력 +1` },
+      { a: 'skill', desc: `기력 ${c.skillCost} · 피해 ${c.skillMult}배 · 방어 무시` },
+    ];
+    actions.forEach(({ a, desc }, i) =>
+      add(
+        button(this, W / 2 + 30 + (i - 1) * 250, 450, 230, 60, `${ACTION_LABEL[a]}\n${desc}`, () => this.doAction(a), {
+          key: keyName(String(i + 1)),
+          size: 14,
+          enabled: canUse(b, a),
+        }),
+      ),
+    );
+  }
+
+  private doAction(a: Action) {
     const f = this.fight;
-    if (!f || f.done) return;
-    const events = stepCombat(f.p, f.e, (deltaMs / 1000) * BALANCE.combatTimeScale);
-    for (const ev of events) {
-      const attacker = ev.attacker === 'player' ? f.pRect : f.eRect;
-      const target = ev.attacker === 'player' ? f.eRect : f.pRect;
-      const dir = ev.attacker === 'player' ? 1 : -1;
-      this.tweens.add({ targets: attacker, x: attacker.x + 30 * dir, duration: 70, yoyo: true });
-      target.setFillStyle(0xffffff);
-      this.time.delayedCall(80, () => target.active && target.setFillStyle(target === f.pRect ? COLORS.player : COLORS.enemy));
-      floatText(this, target.x, target.y - target.height / 2, `-${ev.damage}`, ev.attacker === 'player' ? '#ffd966' : '#ff6b6b');
-    }
-    f.pBar.set(f.p.hp, f.p.maxHp);
-    f.eBar.set(f.e.hp, f.e.maxHp);
-    this.run.hp = Math.round(f.p.hp);
-    if (f.p.hp <= 0 || f.e.hp <= 0) {
-      f.done = true;
-      this.time.delayedCall(500, () => (f.p.hp <= 0 ? this.onDeath() : this.onWin(f.kind)));
-    }
+    if (!f || f.busy || f.battle.over) return;
+    f.busy = true;
+    const logs = playTurn(f.battle, a, this.rng);
+    // 기록을 하나씩 연출
+    logs.forEach((lg, i) => {
+      this.time.delayedCall(i * 380, () => {
+        if (!f.pRect.active) return;
+        const me = lg.actor === 'player';
+        const actor = me ? f.pRect : f.eRect;
+        const target = me ? f.eRect : f.pRect;
+        if (lg.damage !== undefined) {
+          this.tweens.add({ targets: actor, x: actor.x + (me ? 40 : -40), duration: 90, yoyo: true });
+          target.setFillStyle(0xffffff);
+          this.time.delayedCall(90, () => target.active && target.setFillStyle(me ? COLORS.enemy : COLORS.player));
+          floatText(this, target.x, target.y - target.height / 2, `-${lg.damage}`, me ? '#ffd966' : '#ff6b6b');
+        } else {
+          floatText(this, actor.x, actor.y - actor.height / 2, lg.text, '#8fc3e8', 16);
+        }
+      });
+    });
+    const summary = logs.map((l) => `${l.actor === 'player' ? '나' : '적'}: ${l.text}${l.damage !== undefined ? ` ${l.damage}` : ''}`).join('  →  ');
+    this.time.delayedCall(logs.length * 380 + 150, () => {
+      if (!this.fight || this.fight !== f) return;
+      this.run.hp = Math.round(f.battle.p.hp);
+      this.drawHud();
+      f.lastLog = summary;
+      f.busy = false;
+      if (f.battle.over) {
+        f.pBar.set(f.battle.p.hp, f.battle.p.maxHp);
+        f.eBar.set(f.battle.e.hp, f.battle.e.maxHp);
+        this.time.delayedCall(350, () => (f.battle.over === 'lose' ? this.onDeath() : this.onWin(f.kind)));
+      } else {
+        this.renderFight();
+      }
+    });
   }
 
   private onDeath() {

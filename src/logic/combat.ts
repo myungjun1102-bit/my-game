@@ -1,20 +1,13 @@
 import { BALANCE } from '../balance';
 import { Stats } from './items';
+import { Rng } from './rng';
 
-export interface Fighter extends Stats {
-  maxHp: number;
-  /** 다음 공격까지 남은 시간 (초) */
-  cooldown: number;
-}
-
-export interface HitEvent {
-  attacker: 'player' | 'enemy';
-  damage: number;
-}
-
-export function makeFighter(s: Stats, currentHp = s.hp): Fighter {
-  return { ...s, maxHp: s.hp, hp: currentHp, cooldown: 1 / Math.max(0.1, s.speed) };
-}
+/**
+ * 턴제 전투 (임시 규칙, 기획 스레드에서 확정되면 맞춘다)
+ * - 내 차례: 공격 / 방어 / 스킬(강타) 중 하나
+ * - 적은 다음 행동을 미리 보여준다 (공격 / 강공격 / 방어)
+ * - 기력(SP): 공격·방어로 1씩 모으고, 스킬에 쓴다
+ */
 
 /** mult: 정예·보스 배율 (체력·공격에 곱함) */
 export function enemyStats(floor: number, mult = 1): Stats {
@@ -34,42 +27,134 @@ export function damage(atk: number, def: number): number {
   return Math.max(1, Math.round((atk * k) / (k + Math.max(0, def))));
 }
 
-/**
- * 전투를 dt초만큼 진행한다. 두 Fighter를 직접 바꾸고, 일어난 공격을 돌려준다.
- * (웹으로 치면 requestAnimationFrame마다 부르는 순수 상태 업데이트)
- */
-export function stepCombat(p: Fighter, e: Fighter, dt: number): HitEvent[] {
-  const events: HitEvent[] = [];
-  let remaining = dt;
-  // 큰 dt에서도 공격 순서가 정확하도록 잘게 나눠 진행
-  while (remaining > 0 && p.hp > 0 && e.hp > 0) {
-    const step = Math.min(remaining, p.cooldown, e.cooldown);
-    remaining -= step;
-    p.cooldown -= step;
-    e.cooldown -= step;
-    if (p.cooldown <= 1e-9) {
-      const d = damage(p.atk, e.def);
-      e.hp = Math.max(0, e.hp - d);
-      p.cooldown += 1 / Math.max(0.1, p.speed);
-      events.push({ attacker: 'player', damage: d });
-      if (e.hp <= 0) break;
-    }
-    if (e.cooldown <= 1e-9) {
-      const d = damage(e.atk, p.def);
-      p.hp = Math.max(0, p.hp - d);
-      e.cooldown += 1 / Math.max(0.1, e.speed);
-      events.push({ attacker: 'enemy', damage: d });
-    }
-  }
-  return events;
+export type Action = 'attack' | 'guard' | 'skill';
+export type IntentKind = 'attack' | 'heavy' | 'guard';
+
+export interface Intent {
+  kind: IntentKind;
+  /** 예상 피해 (내 방어 반영 전) */
+  power: number;
 }
 
-/** 끝날 때까지 한 번에 돌린다 (밸런스 시뮬레이션용) */
-export function simulateCombat(p: Fighter, e: Fighter): { win: boolean; seconds: number } {
-  let t = 0;
-  while (p.hp > 0 && e.hp > 0 && t < 600) {
-    stepCombat(p, e, 0.05);
-    t += 0.05;
+export interface Combatant extends Stats {
+  maxHp: number;
+}
+
+export interface Battle {
+  p: Combatant;
+  e: Combatant;
+  sp: number;
+  intent: Intent;
+  turn: number;
+  over: null | 'win' | 'lose';
+}
+
+export interface TurnLog {
+  actor: 'player' | 'enemy';
+  text: string;
+  damage?: number;
+}
+
+export const ACTION_LABEL: Record<Action, string> = {
+  attack: '공격',
+  guard: '방어',
+  skill: '강타',
+};
+
+export const INTENT_LABEL: Record<IntentKind, string> = {
+  attack: '공격',
+  heavy: '강공격!',
+  guard: '방어 태세',
+};
+
+export function rollIntent(rng: Rng, e: Stats): Intent {
+  const c = BALANCE.combat;
+  const w = c.intentWeights;
+  const total = w.attack + w.heavy + w.guard;
+  let r = rng() * total;
+  const kind: IntentKind = (r -= w.attack) < 0 ? 'attack' : (r -= w.heavy) < 0 ? 'heavy' : 'guard';
+  const power = kind === 'attack' ? e.atk : kind === 'heavy' ? e.atk * c.heavyMult : 0;
+  return { kind, power: Math.round(power * 10) / 10 };
+}
+
+export function startBattle(ps: Stats, currentHp: number, es: Stats, rng: Rng): Battle {
+  return {
+    p: { ...ps, maxHp: ps.hp, hp: currentHp },
+    e: { ...es, maxHp: es.hp },
+    sp: BALANCE.combat.startSp,
+    intent: rollIntent(rng, es),
+    turn: 1,
+    over: null,
+  };
+}
+
+export function canUse(b: Battle, a: Action): boolean {
+  return a !== 'skill' || b.sp >= BALANCE.combat.skillCost;
+}
+
+/** 속도가 1보다 높으면 공격할 때 두 번 때릴 확률이 생긴다 */
+export function doubleHitChance(speed: number): number {
+  return Math.min(BALANCE.combat.maxDoubleHit, Math.max(0, (speed - 1) * BALANCE.combat.doubleHitPerSpeed));
+}
+
+/** 한 턴 진행: 내 행동 → (적이 살아 있으면) 적이 예고한 행동 → 다음 예고 */
+export function playTurn(b: Battle, action: Action, rng: Rng): TurnLog[] {
+  if (b.over || !canUse(b, action)) return [];
+  const c = BALANCE.combat;
+  const log: TurnLog[] = [];
+  const enemyGuarding = b.intent.kind === 'guard';
+  const guardMult = enemyGuarding ? c.enemyGuardMult : 1;
+
+  const hit = (mult: number, ignoreGuard = false) => {
+    const d = Math.max(1, Math.round(damage(b.p.atk * mult, b.e.def) * (ignoreGuard ? 1 : guardMult)));
+    b.e.hp = Math.max(0, b.e.hp - d);
+    return d;
+  };
+
+  if (action === 'attack') {
+    const d = hit(1);
+    log.push({ actor: 'player', text: enemyGuarding ? '공격 (적이 막음)' : '공격', damage: d });
+    if (b.e.hp > 0 && rng() < doubleHitChance(b.p.speed)) {
+      log.push({ actor: 'player', text: '연속 공격!', damage: hit(1) });
+    }
+    b.sp = Math.min(c.maxSp, b.sp + 1);
+  } else if (action === 'guard') {
+    log.push({ actor: 'player', text: '방어' });
+    b.sp = Math.min(c.maxSp, b.sp + 1);
+  } else {
+    b.sp -= c.skillCost;
+    log.push({ actor: 'player', text: '강타! (방어 무시)', damage: hit(c.skillMult, true) });
   }
-  return { win: p.hp > 0, seconds: t };
+
+  if (b.e.hp <= 0) {
+    b.over = 'win';
+    return log;
+  }
+
+  if (b.intent.kind !== 'guard') {
+    let d = damage(b.intent.power, b.p.def);
+    if (action === 'guard') d = Math.max(0, Math.round(d * c.playerGuardMult));
+    b.p.hp = Math.max(0, b.p.hp - d);
+    log.push({ actor: 'enemy', text: b.intent.kind === 'heavy' ? '강공격' : '공격', damage: d });
+  } else {
+    log.push({ actor: 'enemy', text: '방어 태세' });
+  }
+
+  if (b.p.hp <= 0) {
+    b.over = 'lose';
+    return log;
+  }
+  b.intent = rollIntent(rng, b.e);
+  b.turn += 1;
+  return log;
+}
+
+/** 간단한 AI로 끝까지 돌린다 (밸런스 시뮬레이션용) */
+export function autoBattle(b: Battle, rng: Rng): Battle {
+  while (!b.over && b.turn < 200) {
+    const a: Action =
+      b.intent.kind === 'heavy' ? 'guard' : canUse(b, 'skill') && b.intent.kind !== 'guard' ? 'skill' : b.intent.kind === 'guard' && b.sp < BALANCE.combat.maxSp ? 'guard' : 'attack';
+    playTurn(b, a, rng);
+  }
+  return b;
 }
