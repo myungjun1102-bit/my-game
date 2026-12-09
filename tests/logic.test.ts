@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BALANCE } from '../src/balance';
 import { aimWobbleChance, autoBattle, canUseSkill, playRound, startBattle } from '../src/logic/combat';
-import { applyWatchtower, generateFloor, shownDoorKind, visionRadius } from '../src/logic/floor';
+import { applyWatchtower, generateFloor, resolveDoor, visionRadius } from '../src/logic/floor';
 import { makeArmor, makeWeapon, rollItemChoices, WEAPONS } from '../src/logic/items';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
@@ -149,34 +149,49 @@ describe('battle', () => {
 });
 
 describe('floor map', () => {
-  it('has 3-4 rooms, stairs at the end, and at most 2 exits', () => {
-    for (let s = 0; s < 30; s++) {
+  it('5-7 rooms connected through doors at left, right or middle, stairs in one room', () => {
+    for (let s = 0; s < 40; s++) {
       const m = generateFloor(s, 3, 0);
-      expect(m.doors.length).toBeGreaterThanOrEqual(3);
-      expect(m.doors.length).toBeLessThanOrEqual(4);
-      expect(m.exits.length).toBeLessThanOrEqual(2);
-      expect(m.stairsX).toBeGreaterThan(Math.max(...m.doors.map((d) => d.x)));
+      expect(m.rooms.length).toBeGreaterThanOrEqual(5);
+      expect(m.rooms.length).toBeLessThanOrEqual(7);
+      expect(m.rooms.filter((r) => r.stairsX !== null)).toHaveLength(1);
+      expect(m.rooms[0].content).toBe('start');
+      for (const r of m.rooms) {
+        expect(new Set(r.doors.map((d) => d.slot)).size).toBe(r.doors.length);
+        for (const d of r.doors) {
+          // 문은 양쪽으로 이어져 있다
+          expect(m.rooms[d.to].doors.some((x) => x.to === r.id)).toBe(true);
+          // 가운데(시작 위치)와 겹치지 않는다
+          expect(Math.abs(d.x - r.width / 2)).toBeGreaterThan(100);
+        }
+      }
+      // 모든 방에 갈 수 있다
+      const seen = new Set([0]);
+      const q = [0];
+      while (q.length) for (const d of m.rooms[q.shift()!].doors) if (!seen.has(d.to)) (seen.add(d.to), q.push(d.to));
+      expect(seen.size).toBe(m.rooms.length);
+      expect(m.exitCount).toBeLessThanOrEqual(2);
     }
   });
 
   it('guarantees an exit after two floors without one', () => {
-    for (let s = 0; s < 30; s++) expect(generateFloor(s, 5, 2).exits.length).toBeGreaterThan(0);
+    for (let s = 0; s < 30; s++) expect(generateFloor(s, 5, 2).exitCount).toBeGreaterThan(0);
   });
 
-  it('boss floors have a boss door and no exits', () => {
+  it('boss floors put the boss next to the stairs and have no exits', () => {
     const m = generateFloor(1, 10, 5);
-    expect(m.doors.some((d) => d.kind === 'boss')).toBe(true);
-    expect(m.exits).toHaveLength(0);
-    expect(m.bossFloor).toBe(true);
+    expect(m.rooms.some((r) => r.content === 'boss' && r.stairsX !== null)).toBe(true);
+    expect(m.exitCount).toBe(0);
   });
 
-  it('watchtower reveals exits; fear shrinks vision and shuffles door signs', () => {
+  it('watchtower reveals exits; fear shrinks vision and can misroute doors', () => {
     const m = generateFloor(7, 4, 2);
     applyWatchtower(m, 1);
-    expect(m.exits[0].revealed).toBe(true);
+    expect(m.rooms.flatMap((r) => r.exits)[0].revealed).toBe(true);
     expect(visionRadius(10)).toBeLessThan(visionRadius(0));
-    const calm = m.doors.map((_, i) => shownDoorKind(m, i, 0));
-    expect(calm).toEqual(m.doors.map((d) => d.kind));
+    const door = m.rooms[0].doors[0];
+    expect(resolveDoor(m, door, 0, () => 0)).toBe(door.to);
+    expect(resolveDoor(m, door, 10, () => 0)).not.toBe(door.to);
   });
 });
 

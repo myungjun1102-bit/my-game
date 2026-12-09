@@ -8,21 +8,33 @@ export const BALANCE = {
   /** 보스 층. 마지막 보스를 이기면 옥상에서 뛰어내려야 한다 */
   bossFloors: [10, 20],
 
-  /** 층 탐색 (옆에서 본 단면을 좌우로 걷는다) */
+  /**
+   * 층 = 방 여러 개가 문으로 이어진 구조 (2026-12-09 사용자 요청).
+   * 층에 올라오거나 방에 들어가면 항상 방 가운데에서 시작한다.
+   * 문은 방의 왼쪽 끝·오른쪽 끝, 또는 그 사이 중간 어딘가에 있다.
+   */
   floor: {
-    roomsMin: 3,
-    roomsMax: 4,
-    /** 방 종류 가중치 */
-    roomWeights: { combat: 6, elite: 1.5, rest: 1.2, shop: 1, event: 1.5 },
+    roomsMin: 5,
+    roomsMax: 7,
+    /** 방 너비(px) 범위 */
+    roomWidthMin: 1100,
+    roomWidthMax: 1700,
+    /** 방 내용물 가중치 (첫 방과 계단 방 제외) */
+    contentWeights: { monster: 5, treasure: 2.2, elite: 1.2, rest: 1, shop: 0.8, event: 1.2, empty: 1.2 },
     /** 이 층부터 등장 */
-    roomMinFloor: { combat: 1, elite: 3, rest: 2, shop: 3, event: 2 },
+    contentMinFloor: { monster: 1, treasure: 1, elite: 3, rest: 2, shop: 3, event: 2, empty: 1 },
     /** 층마다 숨은 탈출구 0~2개 */
     exitChances: [0.35, 0.45, 0.2],
     /** 탈출구가 이 층 수 동안 없었으면 다음 층에 꼭 하나 */
     exitGuaranteeEvery: 3,
     /** 탈출구는 이 거리(px)까지 다가가야 보인다 */
     exitRevealDistance: 130,
-    walkSpeed: 260,
+    walkSpeed: 280,
+    /** 보물 상자 금화 = base + perFloor * 층 */
+    treasureGoldBase: 30,
+    treasureGoldPerFloor: 6,
+    /** 보물 상자가 장비일 확률 (아니면 금화) */
+    treasureItemChance: 0.6,
   },
 
   player: {
@@ -75,8 +87,9 @@ export const BALANCE = {
     visionMin: 150,
     /** 가짜 창문이 생기는 공포 (첫 번째, 두 번째) */
     fakeWindowAt: [4, 7],
-    /** 문 표지가 뒤섞이는 공포 */
+    /** 이 공포 이상이면 문이 엉뚱한 방으로 이어질 때가 있다 */
     doorShuffleAt: 6,
+    doorShuffleChance: 0.35,
     /** 조준이 흔들리기 시작하는 공포, 1당 빗나갈 확률 */
     aimWobbleFrom: 4,
     aimWobblePer: 0.08,

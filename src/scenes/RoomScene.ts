@@ -15,7 +15,7 @@ import {
   throwGoldDamage,
 } from '../logic/combat';
 import { rollEvent } from '../logic/events';
-import { EXIT_LABEL } from '../logic/floor';
+import { currentRoom, EXIT_LABEL } from '../logic/floor';
 import {
   describeItem,
   EquipSlot,
@@ -25,9 +25,8 @@ import {
   SKILLS,
   SLOT_LABEL,
 } from '../logic/items';
-import { BOSSES, Monster, rollMonster } from '../logic/monsters';
+import { BOSSES, Monster, monsterById, rollMonster } from '../logic/monsters';
 import { makeRng, Rng } from '../logic/rng';
-import { RoomKind } from '../logic/rooms';
 import {
   addFear,
   battleGold,
@@ -59,7 +58,7 @@ const PART_KEYS = ['Q', 'W', 'E', 'R'];
 const CX = W / 2;
 
 export type RoomData =
-  | { mode: 'door'; door: number }
+  | { mode: 'content' }
   | { mode: 'exit'; exit: number }
   | { mode: 'roof' }
   | { mode: 'hidden' };
@@ -101,10 +100,8 @@ export class RoomScene extends Phaser.Scene {
     this.hud = this.add.container();
     this.layer = this.add.container();
 
-    if (data.mode === 'door') {
-      const door = this.run.map!.doors[data.door];
-      door.used = true;
-      this.enterRoom(door.kind);
+    if (data.mode === 'content') {
+      this.enterRoom();
     } else if (data.mode === 'exit') {
       this.showEscape(false);
     } else if (data.mode === 'roof') {
@@ -138,20 +135,50 @@ export class RoomScene extends Phaser.Scene {
     this.scene.start('Floor');
   }
 
-  private enterRoom(kind: RoomKind) {
-    switch (kind) {
-      case 'combat':
+  private get room() {
+    return currentRoom(this.run.map!);
+  }
+
+  /** 지금 방의 내용물을 처리한다 */
+  private enterRoom() {
+    const rm = this.room;
+    switch (rm.content) {
+      case 'monster':
       case 'elite':
-        return this.startFight(kind, rollMonster(this.rng, this.run.floor));
-      case 'boss':
-        return this.startFight('boss', BOSSES[this.run.floor] ?? BOSSES[10]);
+      case 'boss': {
+        const m = (rm.monsterId && monsterById(rm.monsterId)) || (rm.content === 'boss' ? BOSSES[this.run.floor] ?? BOSSES[10] : rollMonster(this.rng, this.run.floor));
+        return this.startFight(rm.content === 'monster' ? 'combat' : rm.content, m);
+      }
+      case 'treasure':
+        return this.openTreasure();
       case 'rest':
+        rm.done = true;
         return this.showRest();
       case 'shop':
+        rm.done = true;
         return this.showShop();
       case 'event':
+        rm.done = true;
         return this.showEvent();
+      default:
+        return this.backToFloor();
     }
+  }
+
+  private openTreasure() {
+    const r = this.run;
+    const f = BALANCE.floor;
+    this.room.done = true;
+    if (this.rng() < f.treasureItemChance) {
+      this.showItemChoice(rollItemChoices(this.rng, r.floor, 2), '보물 상자를 열었다! 하나만 챙길 수 있다.');
+      return;
+    }
+    const g = f.treasureGoldBase + f.treasureGoldPerFloor * r.floor;
+    r.gold += g;
+    this.clear();
+    this.ui(text(this, CX, 200, `보물 상자를 열었다! 금화 +${g}`, 24, COLORS.gold, 0.5));
+    this.ui(text(this, CX, 240, `(무게 +${(g / BALANCE.loot.goldPerWeight).toFixed(1)}kg)`, 16, COLORS.dim, 0.5));
+    this.continueButton('계속 탐색하기', () => this.backToFloor());
   }
 
   // ---------- 전투 (턴제, 부위 공격) ----------
@@ -385,6 +412,7 @@ export class RoomScene extends Phaser.Scene {
     }
     const g = battleGold(r.floor, f.kind);
     r.gold += g;
+    this.room.done = true;
     if (f.kind === 'boss') {
       if (r.floor >= BALANCE.floors) {
         r.reachedSummit = true;
@@ -394,7 +422,7 @@ export class RoomScene extends Phaser.Scene {
       r.map!.bossDefeated = true;
       this.clear();
       this.ui(text(this, CX, 200, `${m.name}을(를) 쓰러뜨렸다! 금화 +${g}\n계단이 열렸다.${loreNote}`, 22, COLORS.good, 0.5).setAlign('center'));
-      this.continueButton('층으로 돌아가기', () => this.backToFloor());
+      this.continueButton('계속 탐색하기', () => this.backToFloor());
       return;
     }
     const items = rollItemChoices(this.rng, r.floor, 3, f.kind === 'elite' ? 'rare' : undefined);
@@ -411,7 +439,7 @@ export class RoomScene extends Phaser.Scene {
       equip(this.run, state.meta, it);
       this.backToFloor();
     }));
-    this.continueButton('챙기지 않고 나가기', () => this.backToFloor());
+    this.continueButton('챙기지 않고 계속 탐색', () => this.backToFloor());
   }
 
   private itemCard(it: Item, x: number, y: number, i: number, onPick: () => void, price?: number) {
@@ -444,7 +472,7 @@ export class RoomScene extends Phaser.Scene {
     this.ui(
       text(this, CX, 240, `체력 +${r.hp - hp0}   낙하산 +${r.canopyDur - dur0}   공포 -${fear0 - r.fear}`, 20, COLORS.good, 0.5),
     );
-    this.continueButton('층으로 돌아가기', () => this.backToFloor());
+    this.continueButton('계속 탐색하기', () => this.backToFloor());
   }
 
   // ---------- 상점 ----------
@@ -489,7 +517,7 @@ export class RoomScene extends Phaser.Scene {
         this.showShop(false);
       }, { key: 'FOUR', size: 14, enabled: !this.repairBought && !full && r.gold >= repairCost }),
     );
-    this.continueButton('층으로 돌아가기', () => this.backToFloor());
+    this.continueButton('계속 탐색하기', () => this.backToFloor());
   }
 
   // ---------- 이벤트 ----------
@@ -503,7 +531,7 @@ export class RoomScene extends Phaser.Scene {
       this.clear();
       this.ui(text(this, CX, 140, ev.title, 28, COLORS.text, 0.5));
       this.ui(text(this, CX, 230, msg, 20, COLORS.gold, 0.5));
-      this.continueButton('층으로 돌아가기', () => this.backToFloor());
+      this.continueButton('계속 탐색하기', () => this.backToFloor());
     };
     this.ui(button(this, CX - 150, 320, 240, 56, ev.acceptLabel, () => resolve(ev.accept(this.run, state.meta, this.rng)), { key: 'ONE' }));
     this.ui(button(this, CX + 150, 320, 240, 56, '지나친다', () => resolve('그냥 지나쳤다.'), { key: 'TWO' }));
@@ -548,7 +576,7 @@ export class RoomScene extends Phaser.Scene {
   private showEscape(forced: boolean, headline?: string) {
     this.clear();
     const r = this.run;
-    const exitType = this.data_.mode === 'exit' ? r.map!.exits[this.data_.exit].type : 'window';
+    const exitType = this.data_.mode === 'exit' ? this.room.exits[this.data_.exit].type : 'window';
     if (headline) this.ui(text(this, CX, 74, headline, 17, COLORS.good, 0.5));
     this.ui(
       text(this, CX, 100, forced ? '옥상이다. 이제 뛰어내릴 수밖에 없다.' : `${EXIT_LABEL[exitType]}이다. 바람이 세다. 여기서 뛰어내릴까?`, 21, COLORS.text, 0.5),
