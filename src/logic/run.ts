@@ -1,6 +1,7 @@
 import { BALANCE } from '../balance';
 import { Item, Slot, Stats } from './items';
 import { MetaSave } from './save';
+import { WeatherKind } from './weather';
 
 /** 한 판 동안의 상태 */
 export interface RunState {
@@ -16,6 +17,8 @@ export interface RunState {
   bonusAtk: number;
   /** 마지막으로 발코니 문이 나온 뒤 지난 층 수 */
   floorsSinceBalcony: number;
+  /** 지금 뛰어내리면 만날 날씨 (발코니·옥상에서 정해짐) */
+  weather: WeatherKind | null;
 }
 
 export function newRun(meta: MetaSave, seed: number): RunState {
@@ -30,6 +33,7 @@ export function newRun(meta: MetaSave, seed: number): RunState {
     reachedSummit: false,
     bonusAtk: 0,
     floorsSinceBalcony: 0,
+    weather: null,
   };
 }
 
@@ -96,7 +100,6 @@ export function fallParams(floor: number, weight: number) {
     fallSpeed,
     steerAccel: f.steerAccel * steerFactor,
     steerMaxSpeed: f.steerMaxSpeed * Math.sqrt(steerFactor),
-    obstacleGap: Math.max(110, f.obstacleGapBase - floor * f.obstacleGapMinPerFloor),
     steerFactor,
   };
 }

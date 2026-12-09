@@ -135,3 +135,17 @@ describe('hidden room', () => {
     expect(totalWeight(run)).toBe(10 + BALANCE.fall.hidden.silkWeight);
   });
 });
+
+describe('weather', () => {
+  it('always rolls a known weather', async () => {
+    const { rollWeather, WEATHERS } = await import('../src/logic/weather');
+    const rng = makeRng(9);
+    for (let i = 0; i < 50; i++) expect(WEATHERS[rollWeather(rng)]).toBeDefined();
+  });
+
+  it('heavier parachutes are pushed less by gusts, higher floors push more', async () => {
+    const { gustAccel } = await import('../src/logic/weather');
+    expect(gustAccel(5, 20)).toBeLessThan(gustAccel(5, 0));
+    expect(gustAccel(9, 5)).toBeGreaterThan(gustAccel(3, 5));
+  });
+});

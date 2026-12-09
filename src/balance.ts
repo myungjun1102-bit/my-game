@@ -88,9 +88,6 @@ export const BALANCE = {
     steerMaxSpeed: 330,
     /** 무게 1당 조작이 둔해지는 정도 (가속도 = steerAccel / (1 + weight * x)) */
     steerPenaltyPerWeight: 0.06,
-    /** 장애물 사이 평균 간격 (px). 높은 층일수록 촘촘해진다 */
-    obstacleGapBase: 260,
-    obstacleGapMinPerFloor: 12,
     /** 낙하산 기본 내구도 (부딪힐 수 있는 횟수) */
     canopyDurability: 3,
     /** 부딪힌 뒤 무적 시간 (초) */
@@ -113,6 +110,48 @@ export const BALANCE = {
       silkWeight: -4,
       /** 히든 방이 정예 전투일 확률 (아니면 보물 방) */
       fightChance: 0.4,
+    },
+  },
+
+  /**
+   * 낙하 중 방해 요소는 날씨 하나뿐이다. 뛰어내릴 때마다 날씨 하나가 정해진다.
+   * 높은 층일수록 세진다: 세기 = 1 + (층 - 1) * intensityPerFloor
+   */
+  weather: {
+    intensityPerFloor: 0.12,
+    /** 나올 확률 가중치 */
+    weights: { wind: 1, lightning: 1, hail: 1, blizzard: 1 },
+    wind: {
+      /** 돌풍 사이 간격 (초) */
+      gapMin: 2.2,
+      gapMax: 3.6,
+      warnSeconds: 0.8,
+      gustSeconds: 1.3,
+      /** 돌풍이 미는 힘. 무거울수록 덜 밀린다: 힘 / (1 + 무게 * resistPerWeight) */
+      gustAccel: 900,
+      resistPerWeight: 0.05,
+      /** 이 속도 이상으로 벽에 부딪히면 낙하산이 상한다 */
+      wallHitSpeed: 230,
+    },
+    lightning: {
+      gapMin: 1.4,
+      gapMax: 2.4,
+      warnSeconds: 0.9,
+      columnWidth: 80,
+    },
+    hail: {
+      /** 초당 우박 수 (세기만큼 곱함) */
+      perSecond: 2.2,
+      speedMin: 260,
+      speedMax: 380,
+      size: 12,
+    },
+    blizzard: {
+      /** 초당 눈덩이 수 */
+      perSecond: 1.3,
+      /** 화면 아래쪽이 이 y부터 하얗게 가려진다 (작을수록 시야가 좁음) */
+      visibleUntil: 330,
+      drift: 60,
     },
   },
 

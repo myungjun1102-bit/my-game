@@ -17,6 +17,7 @@ import {
   totalWeight,
   unequip,
 } from '../logic/run';
+import { rollWeather, WEATHERS } from '../logic/weather';
 import { state } from '../state';
 import { Bar, button, COLORS, floatText, H, text, W } from '../ui';
 
@@ -439,6 +440,12 @@ export class ClimbScene extends Phaser.Scene {
       ),
     );
 
+    // 바깥 날씨는 발코니에 나왔을 때 정해진다. 마음에 안 들면 한 층 더 올라가 다음 발코니를 노린다
+    if (!r.weather) r.weather = rollWeather(this.rng);
+    const wx = WEATHERS[r.weather];
+    this.ui(text(this, W - 60, 160, `바깥 날씨: ${wx.label}`, 20, wx.color, 1).setOrigin(1, 0));
+    this.ui(text(this, W - 60, 190, wx.hint, 14, COLORS.dim).setOrigin(1, 0).setWordWrapWidth(330).setAlign('right'));
+
     const w = totalWeight(r);
     const fp = fallParams(r.floor, w);
     const steerPct = Math.round(fp.steerFactor * 100);
@@ -490,7 +497,10 @@ export class ClimbScene extends Phaser.Scene {
     );
     if (!forced) {
       this.ui(
-        button(this, cx + 170, 450, 300, 56, '한 층 더 오르기', () => this.nextFloor(), {
+        button(this, cx + 170, 450, 300, 56, '한 층 더 오르기', () => {
+          r.weather = null;
+          this.nextFloor();
+        }, {
           key: 'C',
           size: 18,
           color: 0x4a2a1f,
