@@ -79,7 +79,7 @@ export function heal(run: RunState, meta: MetaSave, ratio: number): void {
 
 export function totalWeight(run: RunState): number {
   const gear = Object.values(run.equipment).reduce((s, it) => s + (it?.weight ?? 0), 0);
-  return gear + Math.floor(run.gold / BALANCE.loot.goldPerWeight);
+  return Math.max(0, gear + Math.floor(run.gold / BALANCE.loot.goldPerWeight));
 }
 
 export function gearValue(run: RunState): number {
@@ -109,4 +109,31 @@ export function escapeReward(run: RunState): number {
 /** 실패(전사·추락) 시 남는 골드 */
 export function failReward(run: RunState): number {
   return Math.floor(run.gold * BALANCE.loot.keepOnFail);
+}
+
+/** 히든 방 보상 (셋 중 하나를 고른다) */
+export type HiddenRewardId = 'gold' | 'repair' | 'silk';
+
+export function hiddenGold(floor: number): number {
+  return BALANCE.fall.hidden.goldPerFloor * floor;
+}
+
+export function ghostSilk(floor: number): Item {
+  return {
+    name: '유령 비단',
+    slot: 'charm',
+    hp: 0,
+    atk: 0,
+    def: 0,
+    speed: 0.1,
+    weight: BALANCE.fall.hidden.silkWeight,
+    value: 20 * floor,
+  };
+}
+
+/** 히든 방에 들어갈지 정한다. 들어간다면 낙하 거리의 몇 % 지점인지 돌려준다 */
+export function rollHiddenEntrance(floor: number, rng: () => number): number | null {
+  const h = BALANCE.fall.hidden;
+  if (floor < h.minFloor || rng() >= h.chance) return null;
+  return h.minProgress + rng() * (h.maxProgress - h.minProgress);
 }

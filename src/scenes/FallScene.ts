@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { BALANCE } from '../balance';
-import { fallParams, RunState, totalWeight } from '../logic/run';
+import { fallParams, rollHiddenEntrance, RunState, totalWeight } from '../logic/run';
 import { makeRng, Rng } from '../logic/rng';
 import { state } from '../state';
 import { COLORS, H, text, W } from '../ui';
@@ -33,6 +33,9 @@ export class FallScene extends Phaser.Scene {
   private durability = 0;
   private invuln = 0;
   private ended = false;
+  /** 숨은 입구가 나타날 낙하 거리 (없으면 null) */
+  private hiddenAt: number | null = null;
+  private hiddenDoor: Phaser.GameObjects.Rectangle | null = null;
 
   private altFill!: Phaser.GameObjects.Rectangle;
   private durText!: Phaser.GameObjects.Text;
@@ -56,6 +59,21 @@ export class FallScene extends Phaser.Scene {
     this.durability = this.run.canopyMax;
     this.invuln = 0;
     this.ended = false;
+    this.hiddenDoor = null;
+    this.hiddenAt = null;
+
+    const resume = state.fallResume;
+    state.fallResume = null;
+    if (resume) {
+      // 히든 방에서 나와 같은 높이에서 이어서 떨어진다 (입구는 한 번만)
+      this.traveled = resume.traveled;
+      this.nextSpawnAt = resume.traveled + 250;
+      this.durability = resume.durability;
+      this.invuln = 1.2;
+    } else {
+      const at = rollHiddenEntrance(this.run.floor, this.rng);
+      if (at !== null) this.hiddenAt = at * this.params.distance;
+    }
 
     this.add.rectangle(0, 0, WALL, H, 0x2a2533).setOrigin(0);
     // 벽 무늬 (떨어지는 느낌을 주는 줄)
@@ -159,7 +177,11 @@ export class FallScene extends Phaser.Scene {
     });
 
     const remaining = p.distance - this.traveled;
-    if (this.traveled >= this.nextSpawnAt && remaining > 300) {
+    if (this.hiddenAt !== null && !this.hiddenDoor && this.traveled >= this.hiddenAt) {
+      this.spawnHiddenDoor();
+    }
+    const nearHidden = this.hiddenAt !== null && Math.abs(this.traveled - this.hiddenAt) < 160;
+    if (this.traveled >= this.nextSpawnAt && remaining > 300 && !nearHidden) {
       this.spawnObstacle();
       this.nextSpawnAt += p.obstacleGap * (0.6 + this.rng() * 0.8);
     }
@@ -175,6 +197,19 @@ export class FallScene extends Phaser.Scene {
     // 충돌
     this.invuln = Math.max(0, this.invuln - dt);
     this.canopy.setAlpha(this.invuln > 0 && Math.floor(this.invuln * 10) % 2 === 0 ? 0.3 : 1);
+    if (this.hiddenDoor) {
+      this.hiddenDoor.y -= dy;
+      if (Phaser.Geom.Rectangle.Overlaps(this.body.getBounds(), this.hiddenDoor.getBounds())) {
+        this.enterHidden();
+        return;
+      }
+      if (this.hiddenDoor.y < -80) {
+        this.hiddenDoor.destroy();
+        this.hiddenDoor = null;
+        this.hiddenAt = null;
+      }
+    }
+
     if (this.invuln <= 0) {
       const a = this.canopy.getBounds();
       const b = this.body.getBounds();
@@ -189,6 +224,25 @@ export class FallScene extends Phaser.Scene {
     }
 
     if (remaining <= 0) this.finish('escape');
+  }
+
+  private spawnHiddenDoor() {
+    const h = BALANCE.fall.hidden;
+    // 벽 속 갈라진 틈. 벽에 바짝 붙어야 닿는다
+    this.hiddenDoor = this.add
+      .rectangle(WALL - 30, H + 40, 30 + h.reach, h.height, 0x7a3fd0)
+      .setOrigin(0, 0.5)
+      .setStrokeStyle(2, 0xd6b8ff);
+    this.tweens.add({ targets: this.hiddenDoor, alpha: 0.45, duration: 250, yoyo: true, repeat: -1 });
+    const hint = text(this, WALL + 50, H - 60, '← 벽에 빛나는 틈이 있다!', 16, '#d6b8ff');
+    this.tweens.add({ targets: hint, alpha: 0, delay: 1500, duration: 600, onComplete: () => hint.destroy() });
+  }
+
+  private enterHidden() {
+    this.ended = true;
+    state.fallResume = { traveled: this.traveled, durability: this.durability };
+    this.cameras.main.flash(250, 200, 160, 255);
+    this.time.delayedCall(300, () => this.scene.start('Climb', { hidden: true }));
   }
 
   private onHit() {

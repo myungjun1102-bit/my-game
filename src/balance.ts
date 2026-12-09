@@ -95,6 +95,25 @@ export const BALANCE = {
     canopyDurability: 3,
     /** 부딪힌 뒤 무적 시간 (초) */
     invulnSeconds: 1.0,
+    /** 낙하 중 탑 벽에 나타나는 숨은 입구 → 히든 방 */
+    hidden: {
+      /** 이 층 이상에서 뛰어내릴 때만 나온다 */
+      minFloor: 3,
+      /** 나올 확률 (기획 초안은 30%, 프로토타입에서 자주 보려고 높여 둠) */
+      chance: 0.5,
+      /** 낙하 거리 중 몇 % 지점에 나오는지 (범위) */
+      minProgress: 0.25,
+      maxProgress: 0.65,
+      /** 입구가 벽에서 튀어나온 폭(px). 작을수록 벽에 바짝 붙어야 들어간다 */
+      reach: 40,
+      height: 70,
+      /** 금괴: 골드 = goldPerFloor * 층 */
+      goldPerFloor: 40,
+      /** 유령 비단: 무게를 줄여 주는 장신구 */
+      silkWeight: -4,
+      /** 히든 방이 정예 전투일 확률 (아니면 보물 방) */
+      fightChance: 0.4,
+    },
   },
 
   upgrades: {

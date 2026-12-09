@@ -25,6 +25,7 @@ export class ResultScene extends Phaser.Scene {
     if (ok && run.reachedSummit) meta.cures += 1;
     saveMeta();
     state.run = null;
+    state.fallResume = null;
 
     const title = {
       escape: run.reachedSummit ? '치료제를 가지고 무사히 착지했다!' : '무사히 착지했다!',

@@ -9,7 +9,9 @@ import {
   equip,
   escapeReward,
   fallParams,
+  ghostSilk,
   heal,
+  hiddenGold,
   playerStats,
   RunState,
   totalWeight,
@@ -44,14 +46,63 @@ export class ClimbScene extends Phaser.Scene {
     super('Climb');
   }
 
-  create() {
+  /** 히든 방에서 이긴 뒤 낙하로 돌아가야 하는지 */
+  private inHidden = false;
+
+  create(data?: { hidden?: boolean }) {
     this.input.keyboard?.removeAllListeners();
     this.run = state.run!;
-    this.rng = makeRng(this.run.seed);
+    this.inHidden = !!data?.hidden;
+    this.rng = makeRng(this.run.seed ^ (this.run.floor * 7919) ^ (this.inHidden ? 0xbeef : 0));
     this.fight = null;
     this.hud = this.add.container();
     this.layer = this.add.container();
-    this.showDoors();
+    if (this.inHidden) this.showHidden();
+    else this.showDoors();
+  }
+
+  // ---------- 히든 방 (낙하 중 벽의 틈으로 들어옴) ----------
+
+  private showHidden() {
+    if (this.rng() < BALANCE.fall.hidden.fightChance) {
+      this.startFight('elite', '히든 방 — 틈 속의 수호자');
+      return;
+    }
+    this.clear();
+    const r = this.run;
+    const cx = W / 2 + 30;
+    const gold = hiddenGold(r.floor);
+    const silk = ghostSilk(r.floor);
+    const resume = state.fallResume!;
+    this.ui(text(this, cx, 96, '히든 방 — 잊힌 보물창고', 24, '#d6b8ff', 0.5));
+    this.ui(text(this, cx, 130, '하나만 챙겨서 다시 뛰어내릴 수 있다.', 16, COLORS.dim, 0.5));
+    const opts: { label: string; pick: () => void; enabled?: boolean }[] = [
+      {
+        label: `금괴 더미\n\n골드 +${gold}\n(무게 +${Math.floor(gold / BALANCE.loot.goldPerWeight)} 정도)`,
+        pick: () => (r.gold += gold),
+      },
+      {
+        label: `낙하산 수선\n\n내구도 ${resume.durability} → ${r.canopyMax}`,
+        pick: () => (resume.durability = r.canopyMax),
+        enabled: resume.durability < r.canopyMax,
+      },
+      {
+        label: `${silk.name}\n\n장신구 · 무게 ${silk.weight}\n몸이 가벼워진다\n${r.equipment.charm ? `(지금: ${r.equipment.charm.name} 버림)` : ''}`,
+        pick: () => equip(r, state.meta, silk),
+      },
+    ];
+    opts.forEach((o, i) =>
+      this.ui(
+        button(this, 250 + i * 250, 290, 220, 190, o.label, () => {
+          o.pick();
+          this.resumeFall();
+        }, { key: keyName(String(i + 1)), size: 15, enabled: o.enabled ?? true, color: 0x2a1f3a }),
+      ),
+    );
+  }
+
+  private resumeFall() {
+    this.scene.start('Fall');
   }
 
   // ---------- 공통 ----------
@@ -170,13 +221,13 @@ export class ClimbScene extends Phaser.Scene {
 
   // ---------- 전투 ----------
 
-  private startFight(kind: RoomKind) {
+  private startFight(kind: RoomKind, titleOverride?: string) {
     this.clear();
     const r = this.run;
     const ps = playerStats(r, state.meta);
     const es = enemyStats(r.floor, enemyMultFor(kind));
     const title = kind === 'boss' ? '탑의 주인' : kind === 'elite' ? '정예 적' : '적';
-    this.ui(text(this, W / 2 + 30, 96, `${ROOMS[kind].label} 방 — ${title}`, 22, COLORS.text, 0.5));
+    this.ui(text(this, W / 2 + 30, 96, titleOverride ?? `${ROOMS[kind].label} 방 — ${title}`, 22, COLORS.text, 0.5));
     this.ui(
       text(
         this,
@@ -228,6 +279,15 @@ export class ClimbScene extends Phaser.Scene {
 
   private onWin(kind: RoomKind) {
     const r = this.run;
+    if (this.inHidden) {
+      const g = hiddenGold(r.floor);
+      r.gold += g;
+      this.clear();
+      this.ui(text(this, W / 2 + 30, 200, `수호자를 쓰러뜨렸다! 골드 +${g}`, 24, COLORS.good, 0.5));
+      this.ui(text(this, W / 2 + 30, 240, '틈 밖으로 다시 뛰어내린다.', 18, COLORS.dim, 0.5));
+      this.continueButton('다시 뛰어내리기', () => this.resumeFall());
+      return;
+    }
     const goldMult = kind === 'elite' ? BALANCE.rooms.eliteGoldMult : 1;
     const g = BALANCE.loot.goldPerFloor * r.floor * goldMult;
     r.gold += g;

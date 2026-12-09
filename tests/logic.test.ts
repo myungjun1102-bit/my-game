@@ -4,7 +4,7 @@ import { damage, enemyStats, makeFighter, simulateCombat, stepCombat } from '../
 import { ITEM_TEMPLATES, makeItem, rollItemChoices } from '../src/logic/items';
 import { makeRng } from '../src/logic/rng';
 import { rollDoors } from '../src/logic/rooms';
-import { equip, escapeReward, failReward, fallParams, newRun, playerStats, totalWeight, unequip } from '../src/logic/run';
+import { ghostSilk, rollHiddenEntrance, equip, escapeReward, failReward, fallParams, newRun, playerStats, totalWeight, unequip } from '../src/logic/run';
 import { buyUpgrade, defaultSave, loadSave, upgradeCost, writeSave } from '../src/logic/save';
 
 const meta = () => defaultSave();
@@ -111,5 +111,27 @@ describe('save', () => {
     expect(buyUpgrade(s, 'maxHp')).toBe(false);
     writeSave(s, storage);
     expect(loadSave(storage).upgrades.maxHp).toBe(1);
+  });
+});
+
+describe('hidden room', () => {
+  it('never appears below the minimum floor', () => {
+    expect(rollHiddenEntrance(BALANCE.fall.hidden.minFloor - 1, () => 0)).toBeNull();
+  });
+
+  it('appears inside the configured progress range', () => {
+    const at = rollHiddenEntrance(BALANCE.fall.hidden.minFloor, () => 0.99 * BALANCE.fall.hidden.chance);
+    expect(at).not.toBeNull();
+    expect(at!).toBeGreaterThanOrEqual(BALANCE.fall.hidden.minProgress);
+    expect(at!).toBeLessThanOrEqual(BALANCE.fall.hidden.maxProgress);
+  });
+
+  it('ghost silk lowers weight but never below zero', () => {
+    const m = meta();
+    const run = newRun(m, 1);
+    equip(run, m, ghostSilk(5));
+    expect(totalWeight(run)).toBe(0);
+    run.gold = BALANCE.loot.goldPerWeight * 10;
+    expect(totalWeight(run)).toBe(10 + BALANCE.fall.hidden.silkWeight);
   });
 });
