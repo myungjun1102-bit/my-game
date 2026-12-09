@@ -8,8 +8,10 @@ import { enemyMultFor, RoomKind, ROOMS, rollDoors } from '../logic/rooms';
 import {
   equip,
   escapeReward,
+  canDeploy,
   fallParams,
   ghostSilk,
+  maxDeployWeight,
   heal,
   hiddenGold,
   playerStats,
@@ -457,7 +459,7 @@ export class ClimbScene extends Phaser.Scene {
         120,
         190,
         [
-          `무게 ${w}  (장비 + 골드 ${BALANCE.loot.goldPerWeight}당 1)`,
+          `무게 ${w}kg / 적정 ${BALANCE.fall.canopyOptimalWeight}kg  (펼 수 있는 최대 ${maxDeployWeight()}kg)`,
           `낙하 속도 ${Math.round(fp.fallSpeed)}  ·  조작 ${steerPct}%  ·  약 ${Math.round(secs)}초`,
           `낙하산 내구도 ${r.canopyMax}`,
           `무사히 착지하면 골드 ${escapeReward(r)} (모은 골드 + 장비 값)`,
@@ -467,16 +469,44 @@ export class ClimbScene extends Phaser.Scene {
       ),
     );
 
-    // 장비 버리기 (가벼워지지만 장비 값을 잃음)
-    this.ui(text(this, 120, 300, '장비를 버려 가볍게 할 수 있다 (장비 값도 잃음)', 15, COLORS.dim));
+    // 짐 버리기 (가벼워지지만 그만큼 가져갈 골드가 줄어듦)
+    const deployable = canDeploy(r);
+    this.ui(
+      text(
+        this,
+        120,
+        300,
+        deployable
+          ? '짐을 버려 가볍게 할 수 있다 (금화 50 = 1kg, 버린 만큼 보상도 줄어듦)'
+          : `너무 무거워 낙하산을 펼 수 없다! ${w - maxDeployWeight()}kg 이상 버려야 한다.`,
+        15,
+        deployable ? COLORS.dim : COLORS.bad,
+      ),
+    );
+    const goldKg = Math.floor(r.gold / BALANCE.loot.goldPerWeight);
+    this.ui(
+      button(
+        this,
+        180,
+        350,
+        150,
+        50,
+        goldKg > 0 ? `금화 ${BALANCE.loot.goldPerWeight} 버리기\n무게 -1` : '버릴 금화 없음',
+        () => {
+          r.gold -= BALANCE.loot.goldPerWeight;
+          this.showEscape(forced, headline);
+        },
+        { key: 'G', size: 13, enabled: goldKg > 0 },
+      ),
+    );
     (['weapon', 'armor', 'charm'] as Slot[]).forEach((slot, i) => {
       const it = r.equipment[slot];
       this.ui(
         button(
           this,
-          210 + i * 220,
+          350 + i * 180,
           350,
-          200,
+          170,
           50,
           it ? `${it.name} 버리기\n무게 -${it.weight} · 값 -${it.value}` : `${SLOT_LABEL[slot]} 없음`,
           () => {
@@ -493,6 +523,7 @@ export class ClimbScene extends Phaser.Scene {
         key: 'J',
         size: 18,
         color: 0x1f3a5a,
+        enabled: deployable,
       }),
     );
     if (!forced) {
@@ -515,7 +546,8 @@ function round1(v: number) {
 }
 
 function weightColor(w: number) {
-  return w >= 20 ? COLORS.bad : w >= 10 ? COLORS.gold : COLORS.good;
+  const opt = BALANCE.fall.canopyOptimalWeight;
+  return w > maxDeployWeight() ? COLORS.bad : w > opt ? COLORS.gold : COLORS.good;
 }
 
 function keyName(k: string) {

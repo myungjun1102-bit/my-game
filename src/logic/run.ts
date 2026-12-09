@@ -93,8 +93,9 @@ export function gearValue(run: RunState): number {
 /** 낙하 구간에서 쓰는 값 (무게에 따라 바뀜) */
 export function fallParams(floor: number, weight: number) {
   const f = BALANCE.fall;
-  const fallSpeed = f.baseFallSpeed + weight * f.fallSpeedPerWeight;
-  const steerFactor = 1 / (1 + weight * f.steerPenaltyPerWeight);
+  const over = Math.max(0, weight - f.canopyOptimalWeight);
+  const fallSpeed = f.baseFallSpeed * (1 + over * f.overSpeedPerKg);
+  const steerFactor = Math.max(f.minSteerFactor, 1 - over * f.overSteerPerKg);
   return {
     distance: floor * f.distancePerFloor,
     fallSpeed,
@@ -102,6 +103,15 @@ export function fallParams(floor: number, weight: number) {
     steerMaxSpeed: f.steerMaxSpeed * Math.sqrt(steerFactor),
     steerFactor,
   };
+}
+
+/** 낙하산을 펼 수 있는 최대 무게 (적정 무게의 1.5배) */
+export function maxDeployWeight(): number {
+  return Math.floor(BALANCE.fall.canopyOptimalWeight * BALANCE.fall.maxOverRatio);
+}
+
+export function canDeploy(run: RunState): boolean {
+  return totalWeight(run) <= maxDeployWeight();
 }
 
 /** 탈출 성공 시 받는 골드 (모은 골드 + 장비 값) */

@@ -127,7 +127,7 @@ export class FallScene extends Phaser.Scene {
     text(this, W - 30, H - 64, '땅', 13, COLORS.dim, 0.5);
 
     const info = WEATHERS[this.weather];
-    text(this, WALL + 16, 12, `무게 ${this.weight} · 낙하 속도 ${Math.round(this.params.fallSpeed)} · 조작 ${Math.round(this.params.steerFactor * 100)}%`, 15).setStroke('#000', 3);
+    text(this, WALL + 16, 12, `무게 ${this.weight}kg / 적정 ${BALANCE.fall.canopyOptimalWeight}kg · 낙하 속도 ${Math.round(this.params.fallSpeed)} · 조작 ${Math.round(this.params.steerFactor * 100)}%`, 15).setStroke('#000', 3);
     this.durText = text(this, WALL + 16, 36, '', 15, COLORS.gold).setStroke('#000', 3);
     text(this, WALL + 16, 60, `날씨: ${info.label}`, 15, info.color).setStroke('#000', 3);
     text(this, WALL + 16, H - 28, '← → 또는 A D 로 피하기', 14, COLORS.dim).setStroke('#000', 3);

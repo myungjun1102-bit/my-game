@@ -65,8 +65,11 @@ describe('items and weight', () => {
   });
 
   it('heavier means faster fall and worse steering', () => {
-    const light = fallParams(5, 0);
-    const heavy = fallParams(5, 20);
+    expect(fallParams(5, 0)).toEqual(fallParams(5, BALANCE.fall.canopyOptimalWeight));
+    const light = fallParams(5, BALANCE.fall.canopyOptimalWeight);
+    const heavy = fallParams(5, BALANCE.fall.canopyOptimalWeight + 4);
+    expect(heavy.fallSpeed).toBeCloseTo(light.fallSpeed * 1.2);
+    expect(heavy.steerFactor).toBeCloseTo(0.8);
     expect(heavy.fallSpeed).toBeGreaterThan(light.fallSpeed);
     expect(heavy.steerAccel).toBeLessThan(light.steerAccel);
   });
@@ -76,6 +79,17 @@ describe('items and weight', () => {
     run.gold = 100;
     expect(failReward(run)).toBe(20);
     expect(escapeReward(run)).toBe(100);
+  });
+});
+
+describe('deploy limit', () => {
+  it('cannot open the canopy above 1.5x the optimal weight', async () => {
+    const { canDeploy, maxDeployWeight } = await import('../src/logic/run');
+    const run = newRun(meta(), 1);
+    run.gold = BALANCE.loot.goldPerWeight * maxDeployWeight();
+    expect(canDeploy(run)).toBe(true);
+    run.gold += BALANCE.loot.goldPerWeight;
+    expect(canDeploy(run)).toBe(false);
   });
 });
 

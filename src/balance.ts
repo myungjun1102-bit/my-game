@@ -67,8 +67,8 @@ export const BALANCE = {
     goldPerFloor: 10,
     /** 꼭대기(치료제)에 도달했을 때 보너스 골드 */
     summitBonus: 150,
-    /** 골드 몇 개당 무게 1인지 */
-    goldPerWeight: 40,
+    /** 골드 몇 개당 무게 1kg인지 */
+    goldPerWeight: 50,
     /** 장비 능력치가 층마다 몇 % 강해지는지 */
     itemScalePerFloor: 0.25,
     /** 죽거나 추락했을 때 남는 비율 */
@@ -80,14 +80,21 @@ export const BALANCE = {
     distancePerFloor: 420,
     /** 기본 낙하 속도 (px/s) */
     baseFallSpeed: 110,
-    /** 무게 1당 추가 낙하 속도 */
-    fallSpeedPerWeight: 9,
+    /**
+     * 무게 규칙 (GAME_PLAN 5-3): 적정 무게까지는 영향 없음.
+     * 적정 무게를 1kg 넘을 때마다 낙하 속도 +5%, 조작 -5%.
+     * 적정 무게의 1.5배를 넘으면 낙하산을 펼 수 없다 (짐을 버려야 함).
+     */
+    canopyOptimalWeight: 15,
+    overSpeedPerKg: 0.05,
+    overSteerPerKg: 0.05,
+    /** 조작이 이 아래로는 안 떨어진다 */
+    minSteerFactor: 0.2,
+    maxOverRatio: 1.5,
     /** 좌우 가속도 */
     steerAccel: 1100,
     /** 좌우 최대 속도 */
     steerMaxSpeed: 330,
-    /** 무게 1당 조작이 둔해지는 정도 (가속도 = steerAccel / (1 + weight * x)) */
-    steerPenaltyPerWeight: 0.06,
     /** 낙하산 기본 내구도 (부딪힐 수 있는 횟수) */
     canopyDurability: 3,
     /** 부딪힌 뒤 무적 시간 (초) */
