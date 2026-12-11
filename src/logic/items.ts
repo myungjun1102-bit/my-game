@@ -1,9 +1,11 @@
 import { BALANCE } from '../balance';
+import { Bag } from './materials';
 import { Rng, pick } from './rng';
 
 /**
  * 장비 (GAME_PLAN 5-3): 무기 1, 갑옷 1, 장신구 2.
  * 기술은 장비에서 나온다: 무기마다 기술 2개, 장신구마다 1개. 갑옷은 기술 없음.
+ * 장비는 마을 대장간에서 재료 + 레시피로만 만들고 강화한다 (탑 안에서는 바뀌지 않음).
  */
 export type Slot = 'weapon' | 'armor' | 'charm';
 export type EquipSlot = 'weapon' | 'armor' | 'charm1' | 'charm2';
@@ -41,7 +43,7 @@ export interface Skill {
   ignoreDef?: boolean;
   /** 어느 부위를 때려도 이 효과를 준다 */
   forceEffect?: PartEffect;
-  /** 쓴 뒤 다시 쓰기까지 턴 */
+  /** 쓴 뒤 다시 쓰기까지 내 행동 횟수 */
   cooldown?: number;
   /** 한 전투에 쓸 수 있는 횟수 */
   uses?: number;
@@ -52,29 +54,31 @@ export const SKILLS: Record<string, Skill> = {
   stab2: { id: 'stab2', name: '연속 찌르기', desc: '0.6배 × 2번', kind: 'hit', power: 0.6, hits: 2 },
   precise: { id: 'precise', name: '정밀 찌르기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },
   slash: { id: 'slash', name: '베기', desc: '피해 1배', kind: 'hit', power: 1 },
-  thrust: { id: 'thrust', name: '찌르기', desc: '1.5배 · 1턴 쉬어야 함', kind: 'hit', power: 1.5, cooldown: 1 },
+  thrust: { id: 'thrust', name: '찌르기', desc: '1.5배 · 다음 1번 쉼', kind: 'hit', power: 1.5, cooldown: 1 },
   pierce: { id: 'pierce', name: '꿰뚫기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },
-  check: { id: 'check', name: '견제', desc: '0.6배 · 적의 이번 행동 취소', kind: 'stun', power: 0.6, cooldown: 3 },
+  check: { id: 'check', name: '견제', desc: '0.6배 · 적 게이지 -50, 예고 공격 취소', kind: 'stun', power: 0.6, cooldown: 3 },
   smash: { id: 'smash', name: '내려치기', desc: '피해 1.7배', kind: 'hit', power: 1.7 },
   legbreak: { id: 'legbreak', name: '다리 부수기', desc: '1배 · 어디든 느려짐', kind: 'hit', power: 1, forceEffect: 'slow', cooldown: 2 },
   potion: { id: 'potion', name: '성수 마시기', desc: '체력 30% 회복 · 전투당 1번', kind: 'heal', power: 0.3, uses: 1 },
   calm: { id: 'calm', name: '마음 가다듬기', desc: '공포 -2 · 전투당 1번', kind: 'calm', power: 2, uses: 1 },
-  smoke: { id: 'smoke', name: '연막', desc: '적의 다음 행동을 피함 · 3턴 쉼', kind: 'smoke', cooldown: 3 },
+  smoke: { id: 'smoke', name: '연막', desc: '적의 다음 공격을 피함 · 3번 쉼', kind: 'smoke', cooldown: 3 },
 };
 
 // ---------- 장비 ----------
 
 export interface Item {
   uid: number;
+  /** 만든 레시피 */
+  recipe: string;
   name: string;
   slot: Slot;
   rarity: Rarity;
+  /** 강화 단계 */
+  enhance: number;
   atk: number;
   def: number;
   hp: number;
   weight: number;
-  /** 탈출에 성공하면 이만큼 금화로 바꿔 준다 */
-  value: number;
   skills: string[];
 }
 
@@ -107,83 +111,114 @@ const ARMOR: Record<Rarity, { def: number; weight: number }> = {
   legend: { def: 10, weight: 10 },
 };
 const RARITY_WEIGHT_BONUS: Record<Rarity, number> = { common: 0, rare: 1, legend: 2 };
-const RARITY_VALUE: Record<Rarity, number> = { common: 20, rare: 60, legend: 150 };
+
+// ---------- 레시피 (탑에서 두루마리로 얻고, 탈출해야 등록) ----------
+
+export interface Recipe {
+  id: string;
+  slot: Slot;
+  rarity: Rarity;
+  /** 무기 종류(WEAPONS 번호) 또는 장신구 종류(CHARMS 번호) */
+  type: number;
+  cost: Bag;
+}
+
+const R = (id: string, slot: Slot, rarity: Rarity, type: number, cost: Bag): Recipe => ({ id, slot, rarity, type, cost });
+
+export const RECIPES: Recipe[] = [
+  R('sword_c', 'weapon', 'common', 1, { iron: 2, bone: 2 }),
+  R('dagger_c', 'weapon', 'common', 0, { bone: 3, fang: 1 }),
+  R('armor_c', 'armor', 'common', 0, { hide: 3, iron: 1 }),
+  R('spear_c', 'weapon', 'common', 2, { bone: 2, sinew: 2 }),
+  R('mace_c', 'weapon', 'common', 3, { iron: 4, bone: 1 }),
+  R('potion_c', 'charm', 'common', 0, { vial: 1, bone: 2 }),
+  R('calm_c', 'charm', 'common', 1, { feather: 2, fang: 1 }),
+  R('smoke_c', 'charm', 'common', 2, { hide: 2, vial: 1 }),
+  R('sword_r', 'weapon', 'rare', 1, { iron: 4, sinew: 3, lens: 1 }),
+  R('dagger_r', 'weapon', 'rare', 0, { fang: 3, lens: 2, sinew: 2 }),
+  R('spear_r', 'weapon', 'rare', 2, { sinew: 4, feather: 3 }),
+  R('mace_r', 'weapon', 'rare', 3, { iron: 6, stone: 1 }),
+  R('armor_r', 'armor', 'rare', 0, { hide: 5, iron: 4, sinew: 2 }),
+  R('sword_l', 'weapon', 'legend', 1, { stone: 3, core: 2, lens: 3 }),
+  R('dagger_l', 'weapon', 'legend', 0, { lens: 4, core: 2, feather: 3 }),
+  R('spear_l', 'weapon', 'legend', 2, { sinew: 6, core: 2, feather: 4 }),
+  R('mace_l', 'weapon', 'legend', 3, { stone: 5, core: 2, iron: 4 }),
+  R('armor_l', 'armor', 'legend', 0, { stone: 4, core: 2, hide: 6 }),
+];
+
+/** 처음부터 아는 레시피 */
+export const START_RECIPES = ['sword_c', 'dagger_c', 'armor_c'];
+
+export function recipeById(id: string): Recipe {
+  return RECIPES.find((r) => r.id === id)!;
+}
+
+export function recipeName(r: Recipe): string {
+  const base = r.slot === 'weapon' ? WEAPONS[r.type].name : r.slot === 'armor' ? '갑옷' : CHARMS[r.type].name;
+  return r.slot === 'charm' ? base : `${RARITY_LABEL[r.rarity]} ${base}`;
+}
 
 let nextUid = 1;
 
-export function makeWeapon(type: WeaponType, rarity: Rarity): Item {
-  return {
-    uid: nextUid++,
-    name: `${RARITY_LABEL[rarity]} ${type.name}`,
-    slot: 'weapon',
-    rarity,
-    atk: Math.round(WEAPON_ATK[rarity] * type.atkMult),
-    def: 0,
-    hp: 0,
-    weight: type.weight + RARITY_WEIGHT_BONUS[rarity],
-    value: RARITY_VALUE[rarity],
-    skills: [...type.skills],
-  };
+/** 저장된 장비 uid와 겹치지 않게 한다 */
+export function bumpUid(min: number): void {
+  nextUid = Math.max(nextUid, min + 1);
 }
 
-export function makeArmor(rarity: Rarity): Item {
-  const a = ARMOR[rarity];
-  return {
-    uid: nextUid++,
-    name: `${RARITY_LABEL[rarity]} 갑옷`,
-    slot: 'armor',
-    rarity,
-    atk: 0,
-    def: a.def,
-    hp: 0,
-    weight: a.weight,
-    value: RARITY_VALUE[rarity],
-    skills: [],
-  };
-}
-
-export function makeCharm(c: { name: string; skill: string }, rarity: Rarity): Item {
-  return {
-    uid: nextUid++,
-    name: `${c.name}${rarity === 'common' ? '' : ` (${RARITY_LABEL[rarity]})`}`,
-    slot: 'charm',
-    rarity,
-    atk: 0,
-    def: 0,
-    hp: { common: 0, rare: 10, legend: 25 }[rarity],
-    weight: 1,
-    value: RARITY_VALUE[rarity],
-    skills: [c.skill],
-  };
-}
-
-export function rollRarity(rng: Rng, floor: number): Rarity {
-  const l = BALANCE.loot;
-  const legend = l.legendBase + l.legendPerFloor * (floor - 1);
-  const rare = l.rareBase + l.rarePerFloor * (floor - 1);
-  const r = rng();
-  if (r < legend) return 'legend';
-  if (r < legend + rare) return 'rare';
-  return 'common';
-}
-
-export function rollItem(rng: Rng, floor: number, rarity = rollRarity(rng, floor)): Item {
-  const r = rng();
-  if (r < 0.45) return makeWeapon(pick(rng, WEAPONS), rarity);
-  if (r < 0.75) return makeArmor(rarity);
-  return makeCharm(pick(rng, CHARMS), rarity);
-}
-
-/** 서로 다른 이름의 장비 후보 */
-export function rollItemChoices(rng: Rng, floor: number, count = 3, minRarity?: Rarity): Item[] {
-  const out: Item[] = [];
-  for (let tries = 0; out.length < count && tries < 50; tries++) {
-    let rarity = rollRarity(rng, floor);
-    if (minRarity === 'rare' && rarity === 'common') rarity = 'rare';
-    const it = rollItem(rng, floor, rarity);
-    if (!out.some((o) => o.name === it.name)) out.push(it);
+/** 레시피 + 강화 단계로 장비 수치를 계산한다 */
+export function craft(recipe: Recipe, enhance = 0, uid = nextUid++): Item {
+  const e = BALANCE.town;
+  const up = (v: number) => (v > 0 ? v + enhance * Math.max(1, Math.round(v * e.enhanceStat)) : 0);
+  let atk = 0;
+  let def = 0;
+  let hp = 0;
+  let weight = 0;
+  let skills: string[] = [];
+  if (recipe.slot === 'weapon') {
+    const t = WEAPONS[recipe.type];
+    atk = Math.round(WEAPON_ATK[recipe.rarity] * t.atkMult);
+    weight = t.weight + RARITY_WEIGHT_BONUS[recipe.rarity];
+    skills = [...t.skills];
+  } else if (recipe.slot === 'armor') {
+    def = ARMOR[recipe.rarity].def;
+    weight = ARMOR[recipe.rarity].weight;
+  } else {
+    weight = 1;
+    hp = enhance * 5;
+    skills = [CHARMS[recipe.type].skill];
   }
+  return {
+    uid,
+    recipe: recipe.id,
+    name: `${recipeName(recipe)}${enhance ? ` +${enhance}` : ''}`,
+    slot: recipe.slot,
+    rarity: recipe.rarity,
+    enhance,
+    atk: up(atk),
+    def: up(def),
+    hp,
+    weight: weight + enhance * e.enhanceWeight,
+    skills,
+  };
+}
+
+/** 강화 비용: 레시피 비용의 절반(올림) × 다음 단계 */
+export function enhanceCost(item: Item): Bag {
+  const r = recipeById(item.recipe);
+  const out: Bag = {};
+  for (const [id, n] of Object.entries(r.cost)) out[id as keyof Bag] = Math.ceil(n! / 2) * (item.enhance + 1);
   return out;
+}
+
+/** 탑에서 나오는 레시피 두루마리: 아직 모르는 것 중 층에 맞는 등급 */
+export function rollScroll(rng: Rng, floor: number, known: string[]): string | null {
+  const maxTier = floor >= 10 ? 2 : floor >= 4 ? 1 : 0;
+  const tiers: Rarity[] = ['common', 'rare', 'legend'];
+  const pool = RECIPES.filter((r) => !known.includes(r.id) && tiers.indexOf(r.rarity) <= maxTier);
+  if (!pool.length) return null;
+  // 높은 층일수록 좋은 등급이 잘 나온다
+  const best = pool.filter((r) => tiers.indexOf(r.rarity) === Math.max(...pool.map((p) => tiers.indexOf(p.rarity))));
+  return pick(rng, rng() < 0.6 ? best : pool).id;
 }
 
 export function describeItem(it: Item): string {

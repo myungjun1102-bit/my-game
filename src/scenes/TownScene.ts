@@ -1,13 +1,23 @@
 import Phaser from 'phaser';
 import { BALANCE, BuildingId, CanopyId } from '../balance';
 import { newRun } from '../logic/run';
-import { build, buildingCost, canBuild, defaultSave, resetSave, totalUpgrades, unlockedCanopies } from '../logic/save';
+import { SLOT_LABEL, EquipSlot } from '../logic/items';
+import { bagWeight, describeBag, MAT_IDS, MATERIALS } from '../logic/materials';
+import { build, buildingCost, canBuild, defaultSave, loadoutItems, resetSave, totalUpgrades, unlockedCanopies } from '../logic/save';
 import { saveMeta, state } from '../state';
 import { button, COLORS, NUM_KEYS, text, W } from '../ui';
 
 const BUILDINGS: { id: BuildingId; name: string; desc: (lv: number) => string }[] = [
   { id: 'apothecary', name: '약방', desc: (lv) => `최대 체력 +${BALANCE.town.apothecaryHp[lv] ?? BALANCE.town.apothecaryHp[2]}` },
-  { id: 'smithy', name: '대장간', desc: (lv) => `시작 무기: ${{ common: '일반', rare: '희귀', legend: '전설' }[BALANCE.town.smithyStartWeapon[Math.min(lv + 1, 3)]]} 검` },
+  {
+    id: 'smithy',
+    name: '대장간',
+    desc: (lv) => {
+      const t = BALANCE.town;
+      const n = Math.min(lv + 1, 3);
+      return `${{ common: '일반', rare: '희귀', legend: '전설' }[t.smithyMaxRarity[n]]} 제작 · 강화 +${t.smithyMaxEnhance[n]}`;
+    },
+  },
   { id: 'workshop', name: '낙하산 공방', desc: (lv) => `${['튼튼한', '넓은', '날렵한'][Math.min(lv, 2)]} 낙하산 해금` },
   { id: 'watchtower', name: '망루', desc: (lv) => `층마다 탈출구 ${BALANCE.town.watchtowerReveal[Math.min(lv, 2)]}개 미리 표시` },
 ];
@@ -34,50 +44,65 @@ export class TownScene extends Phaser.Scene {
     const stage = Math.min(3, Math.floor(totalUpgrades(m) / 4));
     text(this, W / 2, 72, `${VILLAGE[stage]} (마을 ${stage + 1}/4단계)`, 15, COLORS.text, 0.5);
 
-    text(this, 40, 100, `금화 ${m.gold}`, 22, COLORS.gold);
-    text(this, 40, 130, `도전 ${m.runs} · 탈출 ${m.escapes} · 치료제 ${m.cures} · 최고 ${m.bestFloor}층`, 13, COLORS.dim);
+    // 창고 재료
+    const stash = MAT_IDS.filter((id) => m.materials[id]).map((id) => `${MATERIALS[id].name} ${m.materials[id]}`);
+    text(this, 40, 96, `창고 재료 (${bagWeight(m.materials).toFixed(1)}kg)`, 15, COLORS.gold);
+    text(this, 40, 118, stash.length ? stash.join(' · ') : '없음 — 탑에서 재료를 들고 탈출해야 쌓인다', 12, COLORS.text).setWordWrapWidth(500);
+    text(this, 40, 150, `도전 ${m.runs} · 탈출 ${m.escapes} · 근원 처치 ${m.cures} · 최고 ${m.bestFloor}층`, 12, COLORS.dim);
 
-    text(this, 40, 162, '건물 (단계별 100 / 250 / 500금화)', 16);
+    text(this, 40, 176, '건물 (재료로 짓는다)', 15);
     BUILDINGS.forEach((b, i) => {
       const lv = m.buildings[b.id];
       const cost = buildingCost(lv);
-      const label = cost === null ? `${b.name} ${lv}/3 · 완성` : `${b.name} ${lv}/3 → ${b.desc(lv)} · ${cost}금화`;
-      button(this, 280, 200 + i * 46, 480, 38, label, () => {
+      const label = cost === null ? `${b.name} ${lv}/3 · 완성` : `${b.name} ${lv}/3 → ${b.desc(lv)}\n${describeBag(cost, m.materials)}`;
+      button(this, 280, 222 + i * 52, 480, 46, label, () => {
         if (build(m, b.id)) {
           saveMeta();
           this.scene.restart();
         }
-      }, { key: NUM_KEYS[i], size: 13, enabled: canBuild(m, b.id) });
+      }, { key: NUM_KEYS[i], size: 12, enabled: canBuild(m, b.id) });
     });
 
     // 낙하산 고르기
-    text(this, 560, 100, '들고 갈 낙하산', 16);
+    text(this, 560, 96, '들고 갈 낙하산', 15);
     const unlocked = unlockedCanopies(m);
     (Object.keys(BALANCE.canopies) as CanopyId[]).forEach((id, i) => {
       const c = BALANCE.canopies[id];
       const ok = unlocked.includes(id);
       const label = `${c.label}\n적정 ${c.optimal}kg · 내구 ${c.durability}${c.steer !== 1 ? ` · 조작 +${Math.round((c.steer - 1) * 100)}%` : ''}`;
-      button(this, 640 + (i % 2) * 175, 150 + Math.floor(i / 2) * 62, 165, 54, ok ? label : `${c.label}\n(공방에서 해금)`, () => {
+      button(this, 640 + (i % 2) * 175, 140 + Math.floor(i / 2) * 58, 165, 50, ok ? label : `${c.label}\n(공방에서 해금)`, () => {
         m.canopy = id;
         saveMeta();
         this.scene.restart();
       }, { size: 12, enabled: ok, selected: m.canopy === id });
     });
 
-    if (m.storage) text(this, 560, 290, `창고: ${m.storage.name} (다음 판 시작 장비)`, 14, COLORS.good);
+    // 들고 갈 장비
+    const gear = loadoutItems(m);
+    const gw = Object.values(gear).reduce((s, it) => s + (it?.weight ?? 0), 0);
+    text(this, 560, 262, `들고 갈 장비 (${gw}kg)`, 15);
+    text(
+      this,
+      560,
+      284,
+      (['weapon', 'armor', 'charm1', 'charm2'] as EquipSlot[]).map((sl) => `${SLOT_LABEL[sl]}: ${gear[sl]?.name ?? '없음'}`).join('\n'),
+      12,
+      COLORS.text,
+    );
 
-    button(this, 815, 380, 230, 70, '탑에 오르기', () => {
+    button(this, 830, 400, 200, 70, '탑에 오르기', () => {
       state.run = newRun(m, (Date.now() & 0x7fffffff) >>> 0);
       saveMeta();
       this.scene.start('Floor');
     }, { key: 'SPACE', size: 20, color: 0x3a2f1f });
-    button(this, 600, 380, 170, 50, '도감', () => this.scene.start('Bestiary'), { key: 'B', size: 16 });
+    button(this, 640, 375, 150, 46, '대장간\n제작·강화·장착', () => this.scene.start('Smithy'), { key: 'F', size: 13, color: 0x3a2a1a });
+    button(this, 640, 428, 150, 40, '도감', () => this.scene.start('Bestiary'), { key: 'B', size: 15 });
 
     text(
       this,
       W / 2,
-      470,
-      '층을 걸으며 방에 들어가고, 숨은 창문·발코니·벽 틈을 찾아 뛰어내려 탈출한다. 계단을 오를수록 공포가 쌓인다.\n죽거나 추락하면 금화 20%와 장비 1개만 남는다. 적정 무게를 넘으면 빨리 떨어지고, 무거우면 전투에서 느려진다.',
+      488,
+      '몬스터는 재료만 떨어뜨린다 (어느 부위로 쓰러뜨렸는지에 따라 다름). 재료와 레시피 두루마리는 탈출해야 마을로 온다.\n죽거나 추락하면 재료와 두루마리를 잃지만 장비는 남는다. 무거우면 전투 게이지가 느려지고 빨리 떨어진다.',
       13,
       COLORS.dim,
       0.5,

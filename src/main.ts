@@ -6,6 +6,7 @@ import { RoomScene } from './scenes/RoomScene';
 import { BestiaryScene } from './scenes/BestiaryScene';
 import { FallScene } from './scenes/FallScene';
 import { ResultScene } from './scenes/ResultScene';
+import { SmithyScene } from './scenes/SmithyScene';
 import { state } from './state';
 
 const game = new Phaser.Game({
@@ -16,7 +17,7 @@ const game = new Phaser.Game({
   backgroundColor: COLORS.bg,
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   // 첫 씬이 맨 앞
-  scene: [TownScene, FloorScene, RoomScene, FallScene, ResultScene, BestiaryScene],
+  scene: [TownScene, FloorScene, RoomScene, FallScene, ResultScene, BestiaryScene, SmithyScene],
 });
 
 // 개발 중에만: 브라우저 콘솔에서 window.__lc.state 로 상태를 들여다볼 수 있다

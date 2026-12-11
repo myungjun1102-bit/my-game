@@ -1,16 +1,27 @@
 import { BALANCE, CanopyId } from '../balance';
-import { EquipSlot, Item, makeWeapon, Stats, WEAPONS } from './items';
+import { EquipSlot, Item, Stats } from './items';
 import { FloorMap } from './floor';
-import { MetaSave } from './save';
+import { addTo, Bag, bagWeight } from './materials';
+import { loadoutItems, MetaSave } from './save';
 import { WeatherKind } from './weather';
+
+export type ConsumableId = 'potion' | 'tonic';
+export const CONSUMABLE_LABEL: Record<ConsumableId, string> = { potion: '회복약', tonic: '진정제' };
 
 /** 한 판 동안의 상태 */
 export interface RunState {
   floor: number;
   hp: number;
+  /** 마을에서 들고 온 장비. 탑 안에서는 바뀌지 않는다 (죽어도 남음) */
   equipment: Partial<Record<EquipSlot, Item>>;
-  /** 이번 판에서 모은 금화 (탈출해야 내 것이 됨) */
-  gold: number;
+  /** 이번 판에 모은 재료 (탈출해야 마을 창고로) */
+  materials: Bag;
+  /** 이번 판에 얻은 레시피 두루마리 (0kg, 탈출해야 등록) */
+  scrolls: string[];
+  /** 상점에서 산 소모품 */
+  consumables: Record<ConsumableId, number>;
+  /** 히든 방 유령 비단: 이번 판 무게 -4kg */
+  silk: boolean;
   canopy: CanopyId;
   /** 낙하산 현재 내구도 (전투 중 찢기면 줄어듦) */
   canopyDur: number;
@@ -37,8 +48,11 @@ export function newRun(meta: MetaSave, seed: number): RunState {
   const run: RunState = {
     floor: 1,
     hp: 0,
-    equipment: {},
-    gold: 0,
+    equipment: loadoutItems(meta),
+    materials: {},
+    scrolls: [],
+    consumables: { potion: 0, tonic: 0 },
+    silk: false,
     canopy: meta.canopy,
     canopyDur: canopyInfo(meta.canopy).durability,
     fear: 0,
@@ -50,21 +64,24 @@ export function newRun(meta: MetaSave, seed: number): RunState {
     map: null,
     playerX: 120,
   };
-  // 대장간: 시작 무기
-  run.equipment.weapon = makeWeapon(WEAPONS[1], BALANCE.town.smithyStartWeapon[meta.buildings.smithy]);
-  // 지난 판에 맡긴 장비
-  if (meta.storage) {
-    const it = meta.storage;
-    meta.storage = null;
-    equipInto(run, it);
-  }
   run.hp = playerStats(run, meta).hp;
   return run;
 }
 
+export function gearWeight(run: RunState): number {
+  return Object.values(run.equipment).reduce((s, it) => s + (it?.weight ?? 0), 0);
+}
+
+/** 무게 합계 = 장비 + 재료 (소수 첫째 자리) */
 export function totalWeight(run: RunState): number {
-  const gear = Object.values(run.equipment).reduce((s, it) => s + (it?.weight ?? 0), 0);
-  return Math.max(0, gear + Math.floor(run.gold / BALANCE.loot.goldPerWeight));
+  const w = gearWeight(run) + bagWeight(run.materials) + (run.silk ? BALANCE.fall.hidden.silkWeight : 0);
+  return Math.max(0, Math.round(w * 10) / 10);
+}
+
+/** 무게 5kg마다 게이지 -10% */
+export function gaugeMult(weight: number): number {
+  const c = BALANCE.combat;
+  return Math.max(c.minGaugeMult, 1 - Math.floor(weight / c.weightStep) * c.weightSlow);
 }
 
 export function playerStats(run: RunState, meta: MetaSave): Stats {
@@ -74,7 +91,7 @@ export function playerStats(run: RunState, meta: MetaSave): Stats {
     hp: p.hp + (apo > 0 ? BALANCE.town.apothecaryHp[apo - 1] : 0),
     atk: p.atk + run.bonusAtk,
     def: p.def,
-    speed: 0,
+    speed: p.speed,
   };
   for (const it of Object.values(run.equipment)) {
     if (!it) continue;
@@ -82,7 +99,6 @@ export function playerStats(run: RunState, meta: MetaSave): Stats {
     s.atk += it.atk;
     s.def += it.def;
   }
-  s.speed = Math.max(1, p.speed - Math.floor(totalWeight(run) / p.speedPerWeight));
   return s;
 }
 
@@ -97,33 +113,8 @@ export function skillsOf(run: RunState): string[] {
   return out;
 }
 
-/** 장비가 들어갈 칸 (장신구는 빈 칸 먼저, 둘 다 차 있으면 장신구1을 바꿈) */
-export function slotFor(run: RunState, item: Item): EquipSlot {
-  if (item.slot !== 'charm') return item.slot;
-  if (!run.equipment.charm1) return 'charm1';
-  if (!run.equipment.charm2) return 'charm2';
-  return 'charm1';
-}
-
-function equipInto(run: RunState, item: Item): Item | undefined {
-  const slot = slotFor(run, item);
-  const old = run.equipment[slot];
-  run.equipment[slot] = item;
-  return old;
-}
-
-/** 장비를 끼운다. 같은 칸 장비는 버려진다. 최대 체력이 늘면 현재 체력도 그만큼 는다. */
-export function equip(run: RunState, meta: MetaSave, item: Item): Item | undefined {
-  const before = playerStats(run, meta).hp;
-  const old = equipInto(run, item);
-  const after = playerStats(run, meta).hp;
-  run.hp = Math.max(1, Math.min(after, run.hp + (after - before)));
-  return old;
-}
-
-export function unequip(run: RunState, meta: MetaSave, slot: EquipSlot): void {
-  delete run.equipment[slot];
-  run.hp = Math.min(run.hp, playerStats(run, meta).hp);
+export function gainMaterials(run: RunState, bag: Bag): void {
+  addTo(run.materials, bag);
 }
 
 export function heal(run: RunState, meta: MetaSave, ratio: number): void {
@@ -137,10 +128,6 @@ export function addFear(run: RunState, delta: number): void {
 
 export function repairCanopy(run: RunState, n: number): void {
   run.canopyDur = Math.min(canopyInfo(run.canopy).durability, run.canopyDur + n);
-}
-
-export function gearValue(run: RunState): number {
-  return Object.values(run.equipment).reduce((s, it) => s + (it?.value ?? 0), 0);
 }
 
 /** 낙하 구간에서 쓰는 값 (무게·낙하산에 따라 바뀜) */
@@ -168,44 +155,16 @@ export function canDeploy(run: RunState): boolean {
   return totalWeight(run) <= maxDeployWeight(run.canopy);
 }
 
-/** 전투 보상 금화 */
-export function battleGold(floor: number, kind: 'combat' | 'elite' | 'boss'): number {
-  const l = BALANCE.loot;
-  if (kind === 'boss') return l.bossGold;
-  const g = l.goldBase + l.goldPerFloor * floor;
-  return Math.round(kind === 'elite' ? g * l.eliteGoldMult : g);
-}
-
-/** 탈출 성공 시 받는 금화 (모은 금화 + 장비 값) */
-export function escapeReward(run: RunState): number {
-  return run.gold + gearValue(run);
-}
-
-/** 실패(전사·추락) 시 남는 금화 */
-export function failReward(run: RunState): number {
-  return Math.floor(run.gold * BALANCE.loot.keepOnFail);
+/** 탈출 성공: 재료는 마을 창고로, 두루마리는 대장간에 등록. 새로 등록된 레시피를 돌려준다 */
+export function settleEscape(run: RunState, meta: MetaSave): string[] {
+  addTo(meta.materials, run.materials);
+  const fresh = [...new Set(run.scrolls)].filter((id) => !meta.recipes.includes(id));
+  meta.recipes.push(...fresh);
+  return fresh;
 }
 
 // ---------- 히든 방 (낙하 중) ----------
 
-export function hiddenGold(floor: number): number {
-  return BALANCE.fall.hidden.goldPerFloor * floor;
-}
-
-export function ghostSilk(floor: number): Item {
-  return {
-    uid: 900000 + floor,
-    name: '유령 비단',
-    slot: 'charm',
-    rarity: 'rare',
-    hp: 0,
-    atk: 0,
-    def: 0,
-    weight: BALANCE.fall.hidden.silkWeight,
-    value: 20 * floor,
-    skills: [],
-  };
-}
 
 /** 히든 방 입구가 나올지 정한다. 나온다면 낙하 거리의 몇 % 지점인지 돌려준다 */
 export function rollHiddenEntrance(floor: number, rng: () => number): number | null {

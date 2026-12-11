@@ -1,8 +1,8 @@
 import { Rng, pick } from './rng';
-import { RunState, heal, playerStats } from './run';
+import { addFear, gainMaterials, heal, playerStats, RunState } from './run';
 import { MetaSave } from './save';
-import { rollItemChoices } from './items';
-import { equip } from './run';
+import { describeBag, payValue, treasureMats } from './materials';
+import { recipeById, recipeName, rollScroll } from './items';
 
 /**
  * 이벤트 방 내용. 각 이벤트는 "받아들이기 / 지나치기" 두 갈래.
@@ -23,9 +23,9 @@ export const EVENTS: GameEvent[] = [
     acceptLabel: '연다',
     accept: (run, _meta, rng) => {
       if (rng() < 0.6) {
-        const g = 15 * run.floor;
-        run.gold += g;
-        return `골드 ${g}을(를) 찾았다!`;
+        const bag = treasureMats(run.floor, rng);
+        gainMaterials(run, bag);
+        return `재료를 찾았다: ${describeBag(bag)}`;
       }
       const d = 6 + run.floor * 2;
       run.hp = Math.max(1, run.hp - d);
@@ -34,14 +34,13 @@ export const EVENTS: GameEvent[] = [
   },
   {
     title: '떠도는 치료사',
-    body: '역병 의사가 골드를 받고 상처를 봐 주겠다고 한다.',
-    acceptLabel: '골드를 낸다',
+    body: '역병 의사가 재료를 받고 상처를 봐 주겠다고 한다.',
+    acceptLabel: '재료를 낸다',
     accept: (run, meta) => {
-      const cost = 6 * run.floor;
-      if (run.gold < cost) return '골드가 모자라 거절당했다.';
-      run.gold -= cost;
+      const cost = 4 + run.floor;
+      if (!payValue(run.materials, cost)) return '재료가 모자라 거절당했다.';
       heal(run, meta, 0.5);
-      return `골드 ${cost}을(를) 내고 체력을 크게 회복했다.`;
+      return `재료(가치 ${cost})를 내고 체력을 크게 회복했다.`;
     },
   },
   {
@@ -58,13 +57,17 @@ export const EVENTS: GameEvent[] = [
   },
   {
     title: '쓰러진 원정대원',
-    body: '먼저 올라온 원정대원의 짐이다. 무거워 보인다.',
-    acceptLabel: '챙긴다',
+    body: '먼저 올라온 원정대원이다. 품에 두루마리가 보인다. 눈을 마주치면 무서워질 것 같다.',
+    acceptLabel: '두루마리를 챙긴다',
     accept: (run, meta, rng) => {
-      const [it] = rollItemChoices(rng, run.floor + 1, 1);
-      const heavy = { ...it, weight: it.weight + 3, name: `${it.name}(낡음)` };
-      equip(run, meta, heavy);
-      return `${heavy.name}을(를) 장착했다. 무게 ${heavy.weight}`;
+      addFear(run, 1);
+      const id = rollScroll(rng, run.floor, [...meta.recipes, ...run.scrolls]);
+      if (!id) {
+        gainMaterials(run, { iron: 3 });
+        return '두루마리는 이미 아는 내용이었다. 대신 쇳조각을 챙겼다. (공포 +1)';
+      }
+      run.scrolls.push(id);
+      return `레시피 두루마리: ${recipeName(recipeById(id))} (탈출해야 등록, 공포 +1)`;
     },
   },
 ];

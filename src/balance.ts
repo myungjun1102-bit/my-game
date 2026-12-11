@@ -30,20 +30,16 @@ export const BALANCE = {
     /** 탈출구는 이 거리(px)까지 다가가야 보인다 */
     exitRevealDistance: 130,
     walkSpeed: 280,
-    /** 보물 상자 금화 = base + perFloor * 층 */
-    treasureGoldBase: 30,
-    treasureGoldPerFloor: 6,
-    /** 보물 상자가 장비일 확률 (아니면 금화) */
-    treasureItemChance: 0.6,
+    /** 보물 상자가 레시피 두루마리일 확률 (아니면 재료) */
+    treasureScrollChance: 0.3,
   },
 
   player: {
     hp: 100,
     atk: 10,
     def: 0,
-    /** 기본 속도. 무게 5kg마다 -1 */
+    /** 기본 속도 = 게이지가 차는 빠르기. 무게는 combat.weightStep마다 게이지 -10% */
     speed: 10,
-    speedPerWeight: 5,
   },
 
   enemy: {
@@ -55,25 +51,53 @@ export const BALANCE = {
     eliteMult: 1.6,
   },
 
-  /** 턴제 전투 */
+  /**
+   * 게이지 전투 (2026-12-11 기획): 게이지가 차면 행동. 행동을 고르는 동안은 모든 게이지가 멈춘다.
+   * 손맛은 타이밍 패링.
+   */
   combat: {
     /** 부위 반응별 피해 배율 */
     reactionMult: { weak: 2, normal: 1, hard: 0.5 },
-    /** 눈을 맞으면 적이 이 확률로 빗나감 (턴 수) */
+    /** 게이지 100을 채우는 빠르기 = 속도 × gaugePerSpeed (초당) */
+    gaugePerSpeed: 6,
+    /** 무게 weightStep kg마다 게이지 속도 -weightSlow (최소 minGaugeMult) */
+    weightStep: 5,
+    weightSlow: 0.1,
+    minGaugeMult: 0.3,
+    /** 내 행동이 실제로 나가기까지 걸리는 시간(초). 이 사이에 적 공격이 오면 패링으로 취소 가능 */
+    actionTime: 0.45,
+    /** 적 공격 예고 시간(초). 끝나는 순간 맞는다 */
+    windup: 1.1,
+    /** 패링 타이밍 창(초): 맞기 직전 이 시간 안에 누르면 성공. 공포 1당 줄어듦 */
+    parryWindow: 0.26,
+    parryWindowPerFear: 0.015,
+    parryWindowMin: 0.08,
+    /** 너무 일찍 누르면 빈틈: 받는 피해 배율 */
+    earlyMult: 1.5,
+    /** 공격이 안 오는데 누르면 잠깐 못 누름(초) */
+    whiffLock: 0.4,
+    /** 패링 성공: 반격 피해(공격력 배율), 적 게이지 감소, 공격을 취소하고 패링했을 때 돌려받는 내 게이지 */
+    parryCounter: 0.5,
+    parryEnemyGauge: 40,
+    parryRefund: 50,
+    /** 지능 높은 적: 같은 부위를 연달아 노리면 막고 반격 (공격력 배율) */
+    enemyParryCounter: 0.6,
+    /** 눈을 맞으면 적이 이 확률로 빗나감 (적 공격 횟수) */
     blindMiss: 0.35,
     blindTurns: 2,
-    /** 다리를 맞으면 적 속도 감소 */
-    slowAmount: 3,
+    /** 다리를 맞으면 적 게이지 속도 배율 */
+    slowMult: 0.7,
     /** 팔을 맞으면 적 공격력 배율 (한 번만) */
     weakenMult: 0.75,
+    /** 견제: 적 게이지 감소 (예고 중인 공격도 취소) */
+    stunGauge: 50,
     /** 공포 공격: 공격력 배율, 공포 증가 (도감에 약점이 기록된 적이면 절반) */
     fearAttackMult: 0.5,
     fearAttackGain: 2,
-    /** 짐 던지기 */
-    throwGoldAmount: 100,
-    throwGoldDamagePerFloor: 4,
-    throwGoldDamageBase: 15,
-    throwGearDamagePerKg: 6,
+    /** 재료 던지기 피해 = base + 가치 × perValue + 층 × perFloor */
+    throwBase: 8,
+    throwPerValue: 4,
+    throwPerFloor: 1.5,
   },
 
   /** 공포 (0~10) */
@@ -104,25 +128,24 @@ export const BALANCE = {
     hallucinationGap: 6,
   },
 
+  /** 재료 드랍 (금화 폐지). 쓰러뜨린 부위에 따라 재료가 다르다 */
   loot: {
-    /** 전투 보상 = base + perFloor * 층 */
-    goldBase: 10,
-    goldPerFloor: 3,
-    eliteGoldMult: 2.5,
-    bossGold: 300,
-    /** 골드 몇 개당 무게 1kg인지 */
-    goldPerWeight: 50,
-    /** 죽거나 추락했을 때 남는 금화 비율 */
-    keepOnFail: 0.2,
-    /** 희귀/전설이 나올 확률 (층이 높을수록 올라감) */
-    rareBase: 0.1,
-    rarePerFloor: 0.03,
-    legendBase: 0,
-    legendPerFloor: 0.012,
+    /** 마지막으로 때린 부위의 재료 개수 = 1 + floor((층-1) / perFloorStep) */
+    perFloorStep: 4,
+    eliteMult: 2,
+    /** 정예가 레시피 두루마리를 떨어뜨릴 확률, 공포 결정을 떨어뜨릴 확률 */
+    eliteScrollChance: 0.4,
+    eliteCoreChance: 0.5,
+    bossCores: 3,
   },
 
   rest: { healRatio: 0.3, canopyRepair: 1 },
-  shop: { items: 3, prices: { common: 40, rare: 120, legend: 300 } },
+  /** 탑 안 상점: 재료(가치)로 소모품만 산다. 가격 = base + perFloor × 층 */
+  shop: {
+    potion: { base: 6, perFloor: 0.6, heal: 0.35 },
+    tonic: { base: 8, perFloor: 0.6, fear: 3 },
+    repair: { base: 10, perFloor: 0.8 },
+  },
 
   /** 낙하산 종류 (마을 낙하산 공방에서 해금) */
   canopies: {
@@ -165,9 +188,7 @@ export const BALANCE = {
       /** 입구가 벽에서 튀어나온 폭(px). 작을수록 벽에 바짝 붙어야 들어간다 */
       reach: 40,
       height: 70,
-      /** 금괴: 골드 = goldPerFloor * 층 */
-      goldPerFloor: 40,
-      /** 유령 비단: 무게를 줄여 주는 장신구 */
+      /** 유령 비단: 이번 판 동안 무게 -4kg */
       silkWeight: -4,
       /** 히든 방이 정예 전투일 확률 (아니면 보물 방) */
       fightChance: 0.4,
@@ -218,13 +239,22 @@ export const BALANCE = {
 
   /** 마을 건물 4개 × 3단계 */
   town: {
-    costs: [100, 250, 500],
+    /** 건물 단계별 비용 (재료) */
+    costs: [
+      { bone: 4, hide: 4 },
+      { iron: 4, sinew: 3, lens: 2 },
+      { stone: 3, core: 2, feather: 4 },
+    ],
     /** 약방: 최대 체력 */
     apothecaryHp: [20, 40, 60],
     /** 낙하산 공방: 단계별 해금 */
     workshopUnlocks: ['sturdy', 'wide', 'nimble'],
-    /** 대장간: 단계별 시작 무기(검) 등급 (0단계부터) */
-    smithyStartWeapon: ['common', 'rare', 'rare', 'legend'],
+    /** 대장간: 단계별로 만들 수 있는 최고 등급 (0단계부터), 강화 최대치 */
+    smithyMaxRarity: ['common', 'rare', 'legend', 'legend'],
+    smithyMaxEnhance: [0, 1, 2, 3],
+    /** 강화 1단계마다: 공격·방어 +25%(최소 1), 장신구 체력 +5, 무게 +0.5kg */
+    enhanceStat: 0.25,
+    enhanceWeight: 0.5,
     /** 망루: 층에 들어서면 미리 표시되는 탈출구 수 */
     watchtowerReveal: [1, 2, 3],
   },

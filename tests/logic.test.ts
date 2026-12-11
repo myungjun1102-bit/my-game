@@ -1,72 +1,65 @@
 import { describe, expect, it } from 'vitest';
 import { BALANCE } from '../src/balance';
-import { autoBattle, canUseSkill, intentHideChance, partsForgotten, playRound, startBattle } from '../src/logic/combat';
+import {
+  autoBattle,
+  BattleCtx,
+  canUseSkill,
+  chooseAction,
+  intentHideChance,
+  parryWindow,
+  partsForgotten,
+  pressParry,
+  startBattle,
+  tick,
+} from '../src/logic/combat';
 import { applyWatchtower, exitRevealDistance, generateFloor, visionRadius } from '../src/logic/floor';
-import { makeArmor, makeWeapon, rollItemChoices, WEAPONS } from '../src/logic/items';
+import { craft, enhanceCost, recipeById, RECIPES, rollScroll, START_RECIPES } from '../src/logic/items';
+import { bagWeight, battleDrops, MATERIALS, payValue } from '../src/logic/materials';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
 import {
   addFear,
   canDeploy,
-  equip,
-  escapeReward,
-  failReward,
   fallParams,
-  ghostSilk,
+  gaugeMult,
   maxDeployWeight,
   newRun,
   playerStats,
   rollHiddenEntrance,
+  settleEscape,
   skillsOf,
   totalWeight,
 } from '../src/logic/run';
-import { build, defaultSave, loadSave, unlockedCanopies, writeSave } from '../src/logic/save';
+import { build, craftItem, defaultSave, enhanceItem, loadSave, toggleEquip, unlockedCanopies, writeSave } from '../src/logic/save';
 import { gustAccel, rollWeather, WEATHERS } from '../src/logic/weather';
 
 const meta = () => defaultSave();
 const rat = MONSTERS.find((m) => m.id === 'rat')!;
 const soldier = MONSTERS.find((m) => m.id === 'soldier')!;
+const doctor = MONSTERS.find((m) => m.id === 'doctor')!;
+const ctx = (over: Partial<BattleCtx> = {}): BattleCtx => ({ rng: () => 0.99, fear: 0, known: {}, gaugeMult: 1, ...over });
 
 describe('player', () => {
-  it('starts with the design-doc stats', () => {
-    const m = meta();
-    const s = playerStats(newRun(m, 1), m);
-    // 시작 무기: 일반 검 (공격 +5, 4kg)
-    expect(s).toEqual({ hp: 100, atk: 15, def: 0, speed: 10 });
-  });
-
-  it('loses 1 speed per 5 kg', () => {
+  it('starts with the design-doc stats and a crafted common sword', () => {
     const m = meta();
     const run = newRun(m, 1);
-    equip(run, m, makeArmor('legend')); // 10kg + 검 4kg
-    expect(playerStats(run, m).speed).toBe(8);
-  });
-
-  it('skills come from gear: weapon 2, charms 1 each, punch when unarmed', () => {
-    const m = meta();
-    const run = newRun(m, 1);
-    delete run.equipment.weapon;
-    expect(skillsOf(run)).toEqual(['punch']);
-    equip(run, m, makeWeapon(WEAPONS[1], 'common'));
+    expect(playerStats(run, m)).toEqual({ hp: 100, atk: 15, def: 0, speed: 10 });
     expect(skillsOf(run)).toEqual(['slash', 'thrust']);
   });
 
-  it('gold weighs 1 kg per 50 and ghost silk lightens', () => {
-    const m = meta();
-    const run = newRun(m, 1);
-    delete run.equipment.weapon;
-    run.gold = 500;
-    expect(totalWeight(run)).toBe(10);
-    equip(run, m, ghostSilk(3));
-    expect(totalWeight(run)).toBe(10 + BALANCE.fall.hidden.silkWeight);
+  it('weight slows the gauge by 10% per 5 kg', () => {
+    expect(gaugeMult(4)).toBe(1);
+    expect(gaugeMult(5)).toBeCloseTo(0.9);
+    expect(gaugeMult(14)).toBeCloseTo(0.8);
+    expect(gaugeMult(500)).toBe(BALANCE.combat.minGaugeMult);
   });
 
-  it('stores one item from a failed run for the next start', () => {
-    const m = meta();
-    m.storage = makeArmor('rare');
-    const run = newRun(m, 1);
-    expect(run.equipment.armor?.def).toBe(5);
-    expect(m.storage).toBeNull();
+  it('materials add weight, ghost silk lightens', () => {
+    const run = newRun(meta(), 1);
+    run.materials = { iron: 3, bone: 2 };
+    expect(totalWeight(run)).toBe(4 + 3 + 1);
+    run.silk = true;
+    expect(totalWeight(run)).toBe(8 + BALANCE.fall.hidden.silkWeight);
   });
 
   it('fear is clamped 0..10', () => {
@@ -78,57 +71,119 @@ describe('player', () => {
   });
 });
 
-describe('battle', () => {
+describe('gauge battle', () => {
   const ps = { hp: 100, atk: 10, def: 0, speed: 10 };
+  const runUntil = (b: ReturnType<typeof startBattle>, c: BattleCtx, cond: () => boolean) => {
+    for (let i = 0; i < 2000 && !cond(); i++) tick(b, 0.02, c);
+  };
 
-  it('hitting the weak part deals double and records it', () => {
-    const b = startBattle(ps, 100, rat, 1, false, ['slash'], makeRng(1));
-    b.intent = 'attack';
+  it('gauges stop while choosing; the action lands after a short delay', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, soldier, 1, false, ['slash'], c);
+    runUntil(b, c, () => b.choosing);
+    expect(b.choosing).toBe(true);
+    const eg = b.eGauge;
+    tick(b, 1, c);
+    expect(b.eGauge).toBe(eg);
     const hp0 = b.e.hp;
-    const res = playRound(b, { type: 'skill', skill: 'punch', part: 'head' }, { rng: () => 0.99, fear: 0, known: {} });
+    expect(chooseAction(b, { type: 'skill', skill: 'punch', part: 'arm' })).toBe(true);
+    runUntil(b, c, () => b.e.hp < hp0);
     expect(hp0 - b.e.hp).toBe(Math.round(10 * 0.6 * 2));
+  });
+
+  it('weak hit is recorded and lowers fear', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    b.choosing = true;
+    chooseAction(b, { type: 'skill', skill: 'punch', part: 'head' });
+    const res = tick(b, 1, c);
     expect(res.discovered).toEqual([{ part: 'head', reaction: 'weak' }]);
     expect(res.fearDelta).toBe(-BALANCE.fear.weakHitReduce);
   });
 
-  it('faster side acts first', () => {
-    const b = startBattle({ ...ps, speed: 5 }, 100, rat, 1, false, [], makeRng(1));
+  it('parry in the window: no damage, counter, enemy gauge pushed back', () => {
+    const c = ctx();
+    const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    const res = playRound(b, { type: 'skill', skill: 'punch', part: 'body' }, { rng: () => 0.99, fear: 0, known: {} });
-    expect(res.playerFirst).toBe(false);
-    expect(res.logs[0].actor).toBe('enemy');
+    b.intentHidden = false;
+    runUntil(b, c, () => !!b.attack);
+    runUntil(b, c, () => b.attack!.t <= parryWindow(0) / 2);
+    const eHp = b.e.hp;
+    const res = pressParry(b, c);
+    expect(res.logs.some((l) => l.kind === 'parry')).toBe(true);
+    expect(b.attack).toBeNull();
+    expect(b.e.hp).toBeLessThan(eHp);
+    expect(b.p.hp).toBe(100);
+    expect(b.eGauge).toBeLessThan(0);
   });
 
-  it('tear intent costs canopy durability', () => {
-    const b = startBattle(ps, 100, rat, 1, false, [], makeRng(1));
-    b.intent = 'tear';
-    const res = playRound(b, { type: 'skill', skill: 'punch', part: 'body' }, { rng: () => 0.99, fear: 0, known: {} });
-    expect(res.canopyDelta).toBe(-1);
-  });
-
-  it('fear attacks are halved against monsters whose weakness is known', () => {
-    const b = startBattle(ps, 100, soldier, 1, false, [], makeRng(1));
-    b.intent = 'fear';
-    const res = playRound(b, { type: 'skill', skill: 'punch', part: 'body' }, { rng: () => 0.99, fear: 0, known: { arm: 'weak' } });
-    expect(res.fearDelta).toBe(Math.ceil(BALANCE.combat.fearAttackGain / 2));
-  });
-
-  it('cooldowns and per-battle uses', () => {
-    const b = startBattle(ps, 100, soldier, 1, false, ['thrust', 'potion'], makeRng(1));
+  it('pressing too early leaves an opening (more damage)', () => {
+    const c = ctx();
+    const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    playRound(b, { type: 'skill', skill: 'thrust', part: 'body' }, { rng: () => 0.99, fear: 0, known: {} });
+    runUntil(b, c, () => !!b.attack);
+    const res = pressParry(b, c);
+    expect(res.logs[0].kind).toBe('early');
+    const dmgNormal = Math.max(1, Math.round(b.e.atk));
+    runUntil(b, c, () => !b.attack);
+    expect(100 - b.p.hp).toBe(Math.round(dmgNormal * BALANCE.combat.earlyMult));
+  });
+
+  it('parrying while my attack is winding up cancels it; success refunds half the gauge', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    b.intent = 'attack';
+    b.attack = { intent: 'attack', hidden: false, t: 0.05, early: false };
+    b.pending = { action: { type: 'skill', skill: 'punch', part: 'body' }, t: 0.3 };
+    b.pGauge = 100;
+    pressParry(b, c);
+    expect(b.pending).toBeNull();
+    expect(b.pGauge).toBe(BALANCE.combat.parryRefund);
+  });
+
+  it('smart enemies parry the same part twice in a row', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, doctor, 1, false, [], c);
+    b.choosing = true;
+    chooseAction(b, { type: 'skill', skill: 'punch', part: 'body' });
+    tick(b, 1, c);
+    const hp = b.e.hp;
+    b.attack = null;
+    b.choosing = true;
+    chooseAction(b, { type: 'skill', skill: 'punch', part: 'body' });
+    const res = tick(b, 1, c);
+    expect(b.e.hp).toBe(hp);
+    expect(res.logs.some((l) => l.kind === 'enemyParry')).toBe(true);
+  });
+
+  it('look reveals; tear costs canopy durability', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    b.choosing = true;
+    chooseAction(b, { type: 'look' });
+    tick(b, 0.5, c);
+    expect(b.revealed).toBe(true);
+    b.attack = { intent: 'tear', hidden: false, t: 0.01, early: false };
+    expect(tick(b, 0.05, c).canopyDelta).toBe(-1);
+  });
+
+  it('cooldowns count my actions', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, soldier, 1, false, ['thrust'], c);
+    b.choosing = true;
+    chooseAction(b, { type: 'skill', skill: 'thrust', part: 'body' });
+    tick(b, 1, c);
     expect(canUseSkill(b, 'thrust')).toBe(false);
-    playRound(b, { type: 'skill', skill: 'potion' }, { rng: () => 0.99, fear: 0, known: {} });
-    expect(canUseSkill(b, 'potion')).toBe(false);
   });
 
-  it('fear hides enemy intents (less for known enemies) and can blank out the bestiary', () => {
+  it('fear narrows the parry window, hides intents, can blank out the bestiary', () => {
+    expect(parryWindow(10)).toBeLessThan(parryWindow(0));
+    expect(parryWindow(100)).toBe(BALANCE.combat.parryWindowMin);
     expect(intentHideChance(0, false)).toBe(0);
     expect(intentHideChance(10, false)).toBeGreaterThan(0.5);
     expect(intentHideChance(10, true)).toBeLessThan(intentHideChance(10, false));
     expect(partsForgotten(10, false)).toBe(true);
     expect(partsForgotten(10, true)).toBe(false);
-    expect(partsForgotten(2, false)).toBe(false);
   });
 
   it('enemy stats follow the doc curve', () => {
@@ -139,16 +194,85 @@ describe('battle', () => {
   it('a fresh hero with a sword beats a floor-1 rat', () => {
     const m = meta();
     const run = newRun(m, 1);
-    equip(run, m, makeWeapon(WEAPONS[1], 'common'));
-    const rng = makeRng(4);
-    const b = startBattle(playerStats(run, m), run.hp, rat, 1, false, skillsOf(run), rng);
-    expect(autoBattle(b, skillsOf(run), { rng, fear: 0, known: {} }).over).toBe('win');
+    const c = ctx({ rng: makeRng(4) });
+    const b = startBattle(playerStats(run, m), run.hp, rat, 1, false, skillsOf(run), c);
+    expect(autoBattle(b, skillsOf(run), c).over).toBe('win');
   });
 
-  it('every monster has exactly one weak part', () => {
+  it('every monster has exactly one weak part and a drop on every part', () => {
     for (const mo of [...MONSTERS, ...Object.values(BOSSES)]) {
       expect(mo.parts.filter((p) => p.reaction === 'weak')).toHaveLength(1);
+      for (const p of mo.parts) expect(MATERIALS[p.drop]).toBeDefined();
     }
+  });
+});
+
+describe('materials and crafting', () => {
+  it('drops depend on the killing part; elites drop more', () => {
+    const a = battleDrops('lens', 'feather', 1, 'combat', () => 0.99);
+    expect(a).toEqual({ lens: 1, feather: 1 });
+    const e = battleDrops('lens', 'feather', 1, 'elite', () => 0);
+    expect(e.lens).toBe(2);
+    expect(e.core).toBe(1);
+  });
+
+  it('shop pays with the cheapest-per-kg materials first', () => {
+    const bag = { iron: 3, core: 1 };
+    expect(payValue(bag, 6)).toBe(true);
+    expect(bag).toEqual({ iron: 1, core: 1 });
+    expect(payValue(bag, 100)).toBe(false);
+  });
+
+  it('crafting needs a known recipe, materials and smithy level', () => {
+    const s = meta();
+    expect(craftItem(s, 'sword_c')).toBeNull();
+    s.materials = { iron: 2, bone: 2 };
+    expect(craftItem(s, 'sword_c')?.atk).toBe(5);
+    expect(s.materials).toEqual({ iron: 0, bone: 0 });
+    s.recipes.push('sword_r');
+    s.materials = { iron: 9, sinew: 9, lens: 9 };
+    expect(craftItem(s, 'sword_r')).toBeNull();
+    s.buildings.smithy = 1;
+    expect(craftItem(s, 'sword_r')?.atk).toBe(12);
+  });
+
+  it('enhancing adds stats and weight, capped by smithy level', () => {
+    const s = meta();
+    const uid = s.inventory[0].uid;
+    s.materials = { iron: 99, bone: 99 };
+    expect(enhanceItem(s, uid, enhanceCost(s.inventory[0]))).toBe(false);
+    s.buildings.smithy = 1;
+    expect(enhanceItem(s, uid, enhanceCost(s.inventory[0]))).toBe(true);
+    expect(s.inventory[0].atk).toBeGreaterThan(5);
+    expect(s.inventory[0].weight).toBe(4 + BALANCE.town.enhanceWeight);
+    expect(s.inventory[0].uid).toBe(uid);
+  });
+
+  it('loadout: equip toggles; the run uses copies', () => {
+    const s = meta();
+    const armor = craft(recipeById('armor_c'));
+    s.inventory.push(armor);
+    toggleEquip(s, armor.uid);
+    const run = newRun(s, 1);
+    expect(run.equipment.armor?.def).toBe(2);
+    toggleEquip(s, armor.uid);
+    expect(s.loadout.armor).toBeUndefined();
+  });
+
+  it('scrolls register only on escape; materials go to the stash', () => {
+    const s = meta();
+    const run = newRun(s, 1);
+    run.materials = { bone: 3 };
+    run.scrolls = ['spear_c', 'spear_c'];
+    expect(settleEscape(run, s)).toEqual(['spear_c']);
+    expect(s.recipes).toContain('spear_c');
+    expect(s.materials.bone).toBe(3);
+  });
+
+  it('scroll rolls only unknown recipes, better ones higher up', () => {
+    const low = rollScroll(makeRng(1), 1, START_RECIPES)!;
+    expect(recipeById(low).rarity).toBe('common');
+    expect(rollScroll(makeRng(1), 20, RECIPES.map((r) => r.id))).toBeNull();
   });
 });
 
@@ -208,19 +332,12 @@ describe('fall and weight', () => {
 
   it('cannot open above 1.5x', () => {
     const run = newRun(meta(), 1);
-    delete run.equipment.weapon;
-    run.gold = 50 * maxDeployWeight();
+    run.equipment = {};
+    run.materials = { iron: maxDeployWeight() };
     expect(canDeploy(run)).toBe(true);
-    run.gold += 50;
+    run.materials.iron! += 1;
     expect(canDeploy(run)).toBe(false);
-  });
-
-  it('rewards', () => {
-    const run = newRun(meta(), 1);
-    delete run.equipment.weapon;
-    run.gold = 100;
-    expect(failReward(run)).toBe(20);
-    expect(escapeReward(run)).toBe(100);
+    expect(bagWeight(run.materials)).toBe(maxDeployWeight() + 1);
   });
 
   it('hidden entrance range', () => {
@@ -237,13 +354,12 @@ describe('fall and weight', () => {
 });
 
 describe('town and save', () => {
-  it('buildings cost 100/250/500 and unlock canopies', () => {
+  it('buildings cost materials and unlock canopies', () => {
     const s = defaultSave();
-    s.gold = 350;
+    s.materials = { bone: 4, hide: 4, iron: 4, sinew: 3, lens: 2 };
     expect(build(s, 'workshop')).toBe(true);
     expect(build(s, 'workshop')).toBe(true);
     expect(build(s, 'workshop')).toBe(false);
-    expect(s.gold).toBe(0);
     expect(unlockedCanopies(s)).toEqual(['basic', 'sturdy', 'wide']);
   });
 
@@ -253,11 +369,8 @@ describe('town and save', () => {
     const s = defaultSave();
     s.bestiary.rat = { parts: { head: 'weak' }, kills: 2 };
     writeSave(s, storage);
-    expect(loadSave(storage).bestiary.rat.kills).toBe(2);
-  });
-
-  it('item choices are distinct', () => {
-    const items = rollItemChoices(makeRng(3), 4, 3);
-    expect(new Set(items.map((i) => i.name)).size).toBe(items.length);
+    const back = loadSave(storage);
+    expect(back.bestiary.rat.kills).toBe(2);
+    expect(back.inventory[0].name).toBe('일반 검');
   });
 });

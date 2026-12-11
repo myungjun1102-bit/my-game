@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { BALANCE } from './balance';
 import { SLOT_LABEL, EquipSlot } from './logic/items';
+import { bagWeight } from './logic/materials';
 import { canopyInfo, maxDeployWeight, playerStats, RunState, totalWeight } from './logic/run';
 import { state } from './state';
 import { COLORS, H, text, W } from './ui';
@@ -29,9 +30,10 @@ export function drawRunHud(scene: Phaser.Scene, c: Phaser.GameObjects.Container,
   const w = totalWeight(run);
   const wColor = w > maxDeployWeight(run.canopy) ? COLORS.bad : w > cn.optimal ? COLORS.gold : COLORS.good;
   add(text(scene, 460, 8, `공격 ${s.atk}  방어 ${s.def}  속도 ${s.speed}`, 14));
-  add(text(scene, 460, 30, `금화 ${run.gold}`, 14, COLORS.gold));
-  add(text(scene, 560, 30, `무게 ${w}/${cn.optimal}kg`, 14, wColor));
+  add(text(scene, 460, 30, `재료 ${bagWeight(run.materials).toFixed(1)}kg${run.scrolls.length ? ` · 두루마리 ${run.scrolls.length}` : ''}`, 14, COLORS.gold));
+  add(text(scene, 815, 30, `무게 ${w}/${cn.optimal}kg`, 14, wColor));
   add(text(scene, 680, 8, `낙하산(${cn.label})`, 14, COLORS.dim));
+  add(text(scene, 815, 8, `회복약 ${run.consumables.potion} · 진정제 ${run.consumables.tonic}`, 12, COLORS.dim));
   add(text(scene, 680, 30, `${'■'.repeat(run.canopyDur)}${'□'.repeat(Math.max(0, cn.durability - run.canopyDur))}`, 14, run.canopyDur <= 1 ? COLORS.bad : COLORS.gold));
 
   add(scene.add.rectangle(0, H - 34, W, 34, 0x0d0c12).setOrigin(0));

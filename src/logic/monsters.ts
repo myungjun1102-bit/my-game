@@ -1,10 +1,11 @@
 import { BALANCE } from '../balance';
 import { PartEffect } from './items';
+import { MatId } from './materials';
 import { Rng, pick } from './rng';
 
 /**
  * 몬스터와 부위. 부위 3~4개 중 약점 1곳(피해 2배), 단단한 곳(0.5배)이 있을 수 있다.
- * 부위 효과: blind(눈: 적이 빗나감), slow(다리·날개: 적 속도 감소), weaken(팔: 적 공격력 감소)
+ * 부위 효과: blind(눈: 적이 빗나감), slow(다리·날개: 적 게이지 느려짐), weaken(팔: 적 공격력 감소)
  */
 export type Reaction = 'weak' | 'normal' | 'hard';
 export type IntentKind = 'attack' | 'fear' | 'tear';
@@ -14,12 +15,18 @@ export interface Part {
   name: string;
   reaction: Reaction;
   effect?: PartEffect;
+  /** 이 부위로 쓰러뜨리면 떨어지는 재료 */
+  drop: MatId;
 }
 
 export interface Monster {
   id: string;
   name: string;
   parts: Part[];
+  /** 어느 부위로 잡든 1개 더 떨어지는 재료 */
+  baseDrop: MatId;
+  /** 지능 높은 적: 같은 부위를 연달아 노리면 막고 반격 (정예는 항상) */
+  smart?: boolean;
   hpMult: number;
   atkMult: number;
   speed: number;
@@ -40,10 +47,11 @@ export const MONSTERS: Monster[] = [
     id: 'rat',
     name: '역병 쥐',
     parts: [
-      { id: 'head', name: '머리', reaction: 'weak' },
-      { id: 'body', name: '몸통', reaction: 'normal' },
-      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow' },
+      { id: 'head', name: '머리', reaction: 'weak', drop: 'fang' },
+      { id: 'body', name: '몸통', reaction: 'normal', drop: 'hide' },
+      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'sinew' },
     ],
+    baseDrop: 'hide',
     hpMult: 0.9,
     atkMult: 1,
     speed: 12,
@@ -57,11 +65,12 @@ export const MONSTERS: Monster[] = [
     id: 'soldier',
     name: '썩은 병사',
     parts: [
-      { id: 'helm', name: '투구', reaction: 'hard' },
-      { id: 'arm', name: '팔', reaction: 'weak', effect: 'weaken' },
-      { id: 'body', name: '몸통', reaction: 'normal' },
-      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow' },
+      { id: 'helm', name: '투구', reaction: 'hard', drop: 'iron' },
+      { id: 'arm', name: '팔', reaction: 'weak', effect: 'weaken', drop: 'sinew' },
+      { id: 'body', name: '몸통', reaction: 'normal', drop: 'iron' },
+      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'bone' },
     ],
+    baseDrop: 'bone',
     hpMult: 1.2,
     atkMult: 1.1,
     speed: 8,
@@ -75,10 +84,11 @@ export const MONSTERS: Monster[] = [
     id: 'crow',
     name: '송장 까마귀',
     parts: [
-      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind' },
-      { id: 'wing', name: '날개', reaction: 'normal', effect: 'slow' },
-      { id: 'body', name: '몸통', reaction: 'normal' },
+      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind', drop: 'lens' },
+      { id: 'wing', name: '날개', reaction: 'normal', effect: 'slow', drop: 'feather' },
+      { id: 'body', name: '몸통', reaction: 'normal', drop: 'bone' },
     ],
+    baseDrop: 'feather',
     hpMult: 0.7,
     atkMult: 0.9,
     speed: 14,
@@ -92,11 +102,13 @@ export const MONSTERS: Monster[] = [
     id: 'doctor',
     name: '타락한 역병 의사',
     parts: [
-      { id: 'mask', name: '부리 가면', reaction: 'hard' },
-      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind' },
-      { id: 'arm', name: '팔', reaction: 'normal', effect: 'weaken' },
-      { id: 'body', name: '몸통', reaction: 'normal' },
+      { id: 'mask', name: '부리 가면', reaction: 'hard', drop: 'vial' },
+      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind', drop: 'lens' },
+      { id: 'arm', name: '팔', reaction: 'normal', effect: 'weaken', drop: 'sinew' },
+      { id: 'body', name: '몸통', reaction: 'normal', drop: 'hide' },
     ],
+    baseDrop: 'vial',
+    smart: true,
     hpMult: 1,
     atkMult: 1,
     speed: 9,
@@ -110,11 +122,13 @@ export const MONSTERS: Monster[] = [
     id: 'gargoyle',
     name: '석상 가고일',
     parts: [
-      { id: 'head', name: '머리', reaction: 'hard' },
-      { id: 'wing', name: '날개', reaction: 'weak', effect: 'slow' },
-      { id: 'arm', name: '팔', reaction: 'normal', effect: 'weaken' },
-      { id: 'body', name: '몸통', reaction: 'hard' },
+      { id: 'head', name: '머리', reaction: 'hard', drop: 'stone' },
+      { id: 'wing', name: '날개', reaction: 'weak', effect: 'slow', drop: 'feather' },
+      { id: 'arm', name: '팔', reaction: 'normal', effect: 'weaken', drop: 'iron' },
+      { id: 'body', name: '몸통', reaction: 'hard', drop: 'stone' },
     ],
+    baseDrop: 'stone',
+    smart: true,
     hpMult: 1.5,
     atkMult: 1.15,
     speed: 7,
@@ -131,11 +145,13 @@ export const BOSSES: Record<number, Monster> = {
     id: 'bellringer',
     name: '종지기',
     parts: [
-      { id: 'head', name: '머리', reaction: 'normal' },
-      { id: 'bell', name: '종', reaction: 'hard' },
-      { id: 'arm', name: '종 치는 팔', reaction: 'weak', effect: 'weaken' },
-      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow' },
+      { id: 'head', name: '머리', reaction: 'normal', drop: 'bone' },
+      { id: 'bell', name: '종', reaction: 'hard', drop: 'iron' },
+      { id: 'arm', name: '종 치는 팔', reaction: 'weak', effect: 'weaken', drop: 'sinew' },
+      { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'bone' },
     ],
+    baseDrop: 'core',
+    smart: true,
     hpMult: 4,
     atkMult: 1.3,
     speed: 9,
@@ -150,11 +166,13 @@ export const BOSSES: Record<number, Monster> = {
     id: 'source',
     name: '공포의 근원',
     parts: [
-      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind' },
-      { id: 'mouth', name: '입', reaction: 'normal' },
-      { id: 'tendril', name: '촉수', reaction: 'normal', effect: 'weaken' },
-      { id: 'core', name: '심장', reaction: 'hard' },
+      { id: 'eye', name: '눈', reaction: 'weak', effect: 'blind', drop: 'lens' },
+      { id: 'mouth', name: '입', reaction: 'normal', drop: 'fang' },
+      { id: 'tendril', name: '촉수', reaction: 'normal', effect: 'weaken', drop: 'sinew' },
+      { id: 'core', name: '심장', reaction: 'hard', drop: 'core' },
     ],
+    baseDrop: 'core',
+    smart: true,
     hpMult: 5,
     atkMult: 1.4,
     speed: 11,
