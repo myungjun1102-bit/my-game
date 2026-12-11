@@ -128,6 +128,8 @@ export const BALANCE = {
   },
 
   /** 공포 (0~10) */
+  /** 마을 재료 교환소 (처음부터 열림): 내는 가치의 rate만큼 받음(내림). 공포 결정은 받을 수 없다 */
+  exchange: { rate: 0.6, notReceivable: ['core'] as const },
   /** 구석 미니맵: 공포가 fadeFrom부터 흐려지고, hideUnknownAt부터 안 가 본 방(?)이 사라진다 */
   minimap: { fadeFrom: 4, fadePerFear: 0.1, minAlpha: 0.3, hideUnknownAt: 8 },
   fear: {

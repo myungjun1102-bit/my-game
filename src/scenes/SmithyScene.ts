@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { BALANCE } from '../balance';
 import { describeItem, enhanceCost, EquipSlot, recipeById, recipeName, RECIPES, RARITY_COLOR, SLOT_LABEL } from '../logic/items';
-import { bagWeight, describeBag, hasAll, MAT_IDS, MATERIALS } from '../logic/materials';
+import { describeBag, hasAll, MAT_IDS, MATERIALS } from '../logic/materials';
 import { canCraftRarity, craftItem, enhanceItem, maxEnhance, toggleEquip } from '../logic/save';
 import { saveMeta, state } from '../state';
 import { button, COLORS, text, W } from '../ui';
@@ -27,7 +27,7 @@ export class SmithyScene extends Phaser.Scene {
     text(this, W / 2, 26, `대장간 ${lv}단계`, 24, COLORS.gold, 0.5);
     text(this, W / 2, 52, `만들 수 있는 등급: ${{ common: '일반', rare: '희귀', legend: '전설' }[t.smithyMaxRarity[lv]]}까지 · 강화 최대 +${maxEnhance(m)}`, 13, COLORS.dim, 0.5);
     const stash = MAT_IDS.filter((id) => m.materials[id]).map((id) => `${MATERIALS[id].name} ${m.materials[id]}`);
-    text(this, W / 2, 76, `창고: ${stash.length ? stash.join(' · ') : '재료 없음'} (${bagWeight(m.materials).toFixed(1)}kg)`, 12, COLORS.text, 0.5).setWordWrapWidth(900).setAlign('center');
+    text(this, W / 2, 76, `창고: ${stash.length ? stash.join(' · ') : '재료 없음'}`, 12, COLORS.text, 0.5).setWordWrapWidth(900).setAlign('center');
     if (this.note) text(this, W / 2, 100, this.note, 14, COLORS.good, 0.5);
 
     // 왼쪽: 레시피

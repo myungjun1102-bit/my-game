@@ -16,7 +16,7 @@ import {
 } from '../src/logic/combat';
 import { applyWatchtower, arrivalX, minimapLayout, exitRevealDistance, generateFloor, stairsOpen, updateCleared, visionRadius } from '../src/logic/floor';
 import { craft, enhanceCost, recipeById, RECIPES, rollScroll, START_RECIPES } from '../src/logic/items';
-import { bagWeight, battleDrops, MATERIALS, payValue } from '../src/logic/materials';
+import { bagWeight, battleDrops, canReceive, exchange, exchangeQuote, MATERIALS, payValue } from '../src/logic/materials';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
 import {
@@ -456,5 +456,29 @@ describe('room arrival and minimap', () => {
     expect(nodes.find((n) => n.id === entry.id)!.col).toBe(1);
     const hall = minimapLayout(map, map.rooms[0]);
     expect(hall.nodes.length).toBe(1 + map.dungeons.length);
+  });
+});
+
+describe('material exchange', () => {
+  it('gives 60% of the value, rounded down', () => {
+    // 뼛조각 10개 = 가치 20 → 12 → 힘줄(5) 2개, 2 버려짐
+    const q = exchangeQuote({ bone: 10 }, 'sinew');
+    expect(q).toEqual({ value: 20, receive: 2, waste: 2 });
+    const stash = { bone: 12 };
+    expect(exchange(stash, { bone: 10 }, 'sinew')).toBe(2);
+    expect(stash).toEqual({ bone: 2, sinew: 2 });
+  });
+  it('fear crystals can be given but never received', () => {
+    expect(canReceive('core')).toBe(false);
+    expect(exchangeQuote({ stone: 10 }, 'core').receive).toBe(0);
+    const stash = { core: 1 };
+    expect(exchange(stash, { core: 1 }, 'fang')).toBe(3);
+  });
+  it('does nothing when the stash lacks the materials or nothing is received', () => {
+    const stash = { bone: 1 };
+    expect(exchange(stash, { bone: 2 }, 'fang')).toBe(0);
+    expect(exchange(stash, { bone: 1 }, 'core')).toBe(0);
+    expect(exchange(stash, { bone: 1 }, 'stone')).toBe(0);
+    expect(stash).toEqual({ bone: 1 });
   });
 });

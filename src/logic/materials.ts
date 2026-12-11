@@ -125,3 +125,26 @@ export function treasureMats(floor: number, rng: Rng): Bag {
 export function rareMats(floor: number): Bag {
   return { core: 1 + Math.floor(floor / 4), lens: 2, sinew: 2 };
 }
+
+/** 교환소에서 받을 수 없는 재료 (내는 것만 가능): 공포 결정은 정예·보스에서만 */
+export function canReceive(id: MatId): boolean {
+  return !(BALANCE.exchange.notReceivable as readonly MatId[]).includes(id);
+}
+
+/** 교환 견적: 내는 재료 가치의 rate만큼을 원하는 재료로 (내림). waste = 버려지는 가치 */
+export function exchangeQuote(give: Bag, want: MatId): { value: number; receive: number; waste: number } {
+  const value = bagValue(give);
+  if (!canReceive(want) || give[want]) return { value, receive: 0, waste: value };
+  const budget = value * BALANCE.exchange.rate;
+  const receive = Math.floor(budget / MATERIALS[want].value + 1e-9);
+  return { value, receive, waste: Math.round((budget - receive * MATERIALS[want].value) * 10) / 10 };
+}
+
+/** 창고에서 give를 내고 want를 받는다. 받은 개수 (0이면 아무것도 안 함) */
+export function exchange(stash: Bag, give: Bag, want: MatId): number {
+  const q = exchangeQuote(give, want);
+  if (q.receive <= 0 || !hasAll(stash, give)) return 0;
+  payExact(stash, give);
+  addTo(stash, { [want]: q.receive });
+  return q.receive;
+}

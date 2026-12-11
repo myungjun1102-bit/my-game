@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { BALANCE, BuildingId, CanopyId } from '../balance';
 import { newRun } from '../logic/run';
 import { SLOT_LABEL, EquipSlot } from '../logic/items';
-import { bagWeight, describeBag, MAT_IDS, MATERIALS } from '../logic/materials';
+import { describeBag, MAT_IDS, MATERIALS } from '../logic/materials';
 import { build, buildingCost, canBuild, defaultSave, loadoutItems, resetSave, totalUpgrades, unlockedCanopies } from '../logic/save';
 import { saveMeta, state } from '../state';
 import { button, COLORS, NUM_KEYS, text, W } from '../ui';
@@ -46,7 +46,7 @@ export class TownScene extends Phaser.Scene {
 
     // 창고 재료
     const stash = MAT_IDS.filter((id) => m.materials[id]).map((id) => `${MATERIALS[id].name} ${m.materials[id]}`);
-    text(this, 40, 96, `창고 재료 (${bagWeight(m.materials).toFixed(1)}kg)`, 15, COLORS.gold);
+    text(this, 40, 96, '창고 재료 (마을 창고는 무게 제한 없음, 무게는 탑 안에서만)', 15, COLORS.gold);
     text(this, 40, 118, stash.length ? stash.join(' · ') : '없음 — 탑에서 재료를 들고 탈출해야 쌓인다', 12, COLORS.text).setWordWrapWidth(500);
     text(this, 40, 150, `도전 ${m.runs} · 탈출 ${m.escapes} · 근원 처치 ${m.cures} · 최고 ${m.bestFloor}층`, 12, COLORS.dim);
 
@@ -105,8 +105,9 @@ export class TownScene extends Phaser.Scene {
       saveMeta();
       this.scene.start('Floor');
     }, { key: 'SPACE', size: 20, color: 0x3a2f1f });
-    button(this, 640, 375, 150, 46, '대장간\n제작·강화·장착', () => this.scene.start('Smithy'), { key: 'F', size: 13, color: 0x3a2a1a });
-    button(this, 640, 428, 150, 40, '도감', () => this.scene.start('Bestiary'), { key: 'B', size: 15 });
+    button(this, 640, 375, 150, 30, '대장간 (제작·강화)', () => this.scene.start('Smithy'), { key: 'F', size: 12, color: 0x3a2a1a });
+    button(this, 640, 411, 150, 30, '재료 교환소', () => this.scene.start('Exchange'), { key: 'X', size: 13, color: 0x2a2f3a });
+    button(this, 640, 447, 150, 30, '도감', () => this.scene.start('Bestiary'), { key: 'B', size: 13 });
 
     text(
       this,
