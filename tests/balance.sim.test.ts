@@ -13,10 +13,10 @@ import { defaultSave } from '../src/logic/save';
  */
 it('prints a rough difficulty curve', () => {
   const rows: string[] = [];
-  for (let f = 1; f <= BALANCE.floors; f += f < 10 ? 3 : 5) {
+  for (let f = 1; f <= BALANCE.floors; f += f < 4 ? 2 : f < 8 ? 1 : 2) {
     const meta = defaultSave();
     const run = newRun(meta, 1);
-    const rarity: Rarity = f < 7 ? 'common' : f < 14 ? 'rare' : 'legend';
+    const rarity: Rarity = f < 4 ? 'common' : f < 7 ? 'rare' : 'legend';
     const short = { common: 'c', rare: 'r', legend: 'l' }[rarity];
     run.equipment = { weapon: craft(recipeById(`sword_${short}`)), armor: craft(recipeById(`armor_${short}`)) };
     const ps = playerStats(run, meta);

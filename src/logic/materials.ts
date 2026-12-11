@@ -113,15 +113,15 @@ export function battleDrops(
 
 /** 보물 상자 재료: 층이 높을수록 많고 귀하다 */
 export function treasureMats(floor: number, rng: Rng): Bag {
-  const tier = floor >= 12 ? 3 : floor >= 5 ? 2 : 1;
+  const tier = floor >= 6 ? 3 : floor >= 3 ? 2 : 1;
   const pool = MAT_IDS.filter((id) => MATERIALS[id].tier <= tier && id !== 'core');
   const bag: Bag = {};
   const kinds = 2;
-  for (let i = 0; i < kinds; i++) addTo(bag, { [pick(rng, pool)]: 1 + Math.floor(floor / 4) });
+  for (let i = 0; i < kinds; i++) addTo(bag, { [pick(rng, pool)]: 1 + Math.floor(floor / 2) });
   return bag;
 }
 
 /** 히든 방의 귀한 재료 */
 export function rareMats(floor: number): Bag {
-  return { core: 1 + Math.floor(floor / 8), lens: 2, sinew: 2 };
+  return { core: 1 + Math.floor(floor / 4), lens: 2, sinew: 2 };
 }

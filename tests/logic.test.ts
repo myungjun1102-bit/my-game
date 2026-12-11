@@ -14,7 +14,7 @@ import {
   startBattle,
   tick,
 } from '../src/logic/combat';
-import { applyWatchtower, exitRevealDistance, generateFloor, visionRadius } from '../src/logic/floor';
+import { applyWatchtower, exitRevealDistance, generateFloor, stairsOpen, updateCleared, visionRadius } from '../src/logic/floor';
 import { craft, enhanceCost, recipeById, RECIPES, rollScroll, START_RECIPES } from '../src/logic/items';
 import { bagWeight, battleDrops, MATERIALS, payValue } from '../src/logic/materials';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
@@ -194,7 +194,7 @@ describe('gauge battle', () => {
 
   it('enemy stats follow the doc curve', () => {
     expect(enemyBaseStats(1, { ...rat, hpMult: 1, atkMult: 1 }, false)).toMatchObject({ hp: BALANCE.enemy.hpBase, atk: BALANCE.enemy.atkBase });
-    expect(enemyBaseStats(20, { ...rat, hpMult: 1, atkMult: 1 }, false).hp).toBeGreaterThan(400);
+    expect(enemyBaseStats(10, { ...rat, hpMult: 1, atkMult: 1 }, false).hp).toBeGreaterThan(400);
   });
 
   it('a fresh hero with a sword beats a floor-1 rat', () => {
@@ -283,15 +283,19 @@ describe('materials and crafting', () => {
 });
 
 describe('floor map', () => {
-  it('5-7 rooms connected through doors at left, right or middle, stairs in one room', () => {
+  it('hall with 3 doors into 3 dungeons of 3-4 rooms; the last room is an elite or a vault', () => {
     for (let s = 0; s < 40; s++) {
       const m = generateFloor(s, 3, 0);
-      expect(m.rooms.length).toBeGreaterThanOrEqual(5);
-      expect(m.rooms.length).toBeLessThanOrEqual(7);
-      expect(m.rooms.filter((r) => r.stairsX !== null)).toHaveLength(1);
-      expect(m.rooms[0].content).toBe('start');
+      expect(m.dungeons).toHaveLength(3);
+      expect(m.rooms[0].doors).toHaveLength(3);
+      expect(m.rooms[0].stairsX).not.toBeNull();
+      expect(new Set(m.dungeons.map((d) => d.trait)).size).toBe(3);
+      for (const d of m.dungeons) {
+        expect(d.rooms.length).toBeGreaterThanOrEqual(3);
+        expect(d.rooms.length).toBeLessThanOrEqual(4);
+        expect(['elite', 'vault']).toContain(m.rooms[d.rooms[d.rooms.length - 1]].content);
+      }
       for (const r of m.rooms) {
-        expect(new Set(r.doors.map((d) => d.slot)).size).toBe(r.doors.length);
         for (const d of r.doors) {
           // 문은 양쪽으로 이어져 있다
           expect(m.rooms[d.to].doors.some((x) => x.to === r.id)).toBe(true);
@@ -299,23 +303,33 @@ describe('floor map', () => {
           expect(Math.abs(d.x - r.width / 2)).toBeGreaterThan(100);
         }
       }
-      // 모든 방에 갈 수 있다
-      const seen = new Set([0]);
-      const q = [0];
-      while (q.length) for (const d of m.rooms[q.shift()!].doors) if (!seen.has(d.to)) (seen.add(d.to), q.push(d.to));
-      expect(seen.size).toBe(m.rooms.length);
-      expect(m.exitCount).toBeLessThanOrEqual(2);
+      // 탈출구는 던전 안에만
+      expect(m.rooms[0].exits).toHaveLength(0);
     }
   });
 
-  it('guarantees an exit after two floors without one', () => {
-    for (let s = 0; s < 30; s++) expect(generateFloor(s, 5, 2).exitCount).toBeGreaterThan(0);
+  it('stairs open after clearing 2 dungeons (boss floors: after the boss)', () => {
+    const m = generateFloor(3, 2, 0);
+    expect(stairsOpen(m)).toBe(false);
+    for (const d of m.dungeons.slice(0, 2)) m.rooms[d.rooms[d.rooms.length - 1]].done = true;
+    expect(updateCleared(m)).toHaveLength(2);
+    expect(updateCleared(m)).toHaveLength(0);
+    expect(stairsOpen(m)).toBe(true);
+    const b = generateFloor(1, 5, 5);
+    expect(b.rooms[0].content).toBe('boss');
+    expect(stairsOpen(b)).toBe(false);
+    b.bossDefeated = true;
+    expect(stairsOpen(b)).toBe(true);
   });
 
-  it('boss floors put the boss next to the stairs and have no exits', () => {
-    const m = generateFloor(1, 10, 5);
-    expect(m.rooms.some((r) => r.content === 'boss' && r.stairsX !== null)).toBe(true);
-    expect(m.exitCount).toBe(0);
+  it('guarantees an exit after a floor without one', () => {
+    for (let s = 0; s < 30; s++) expect(generateFloor(s, 5, 1).exitCount).toBeGreaterThan(0);
+  });
+
+  it('10 floors with bosses on 5 and 10', () => {
+    expect(BALANCE.floors).toBe(10);
+    expect(BOSSES[5]).toBeDefined();
+    expect(BOSSES[10]).toBeDefined();
   });
 
   it('watchtower reveals exits; fear shrinks vision and how far exits can be spotted', () => {

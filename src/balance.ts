@@ -3,10 +3,10 @@
  * 값을 바꾸고 브라우저를 새로고침하면 바로 반영된다.
  */
 export const BALANCE = {
-  /** 탑 높이 (층 수) */
-  floors: 20,
+  /** 탑 높이 (층 수). 2026-12-11 20층 → 10층 */
+  floors: 10,
   /** 보스 층. 마지막 보스를 이기면 옥상에서 뛰어내려야 한다 */
-  bossFloors: [10, 20],
+  bossFloors: [5, 10],
 
   /**
    * 층 = 방 여러 개가 문으로 이어진 구조 (2026-12-09 사용자 요청).
@@ -14,24 +14,34 @@ export const BALANCE = {
    * 문은 방의 왼쪽 끝·오른쪽 끝, 또는 그 사이 중간 어딘가에 있다.
    */
   floor: {
-    roomsMin: 5,
-    roomsMax: 7,
+    /** 입구 홀 + 던전 3개, 던전마다 방 3~4개 (끝 방은 정예 또는 보물창고) */
+    hallWidth: 1500,
+    hallDoorX: [250, 500, 1010],
+    dungeons: 3,
+    dungeonRoomsMin: 3,
+    dungeonRoomsMax: 4,
+    /** 계단이 열리려면 클리어해야 하는 던전 수 */
+    dungeonsToClear: 2,
+    /** 끝 방이 정예일 확률 (아니면 보물창고) */
+    eliteFinalChance: 0.5,
     /** 방 너비(px) 범위 */
     roomWidthMin: 1100,
     roomWidthMax: 1700,
     /** 방 내용물 가중치 (첫 방과 계단 방 제외) */
-    contentWeights: { monster: 5, treasure: 2.2, elite: 1.2, rest: 1, shop: 0.8, event: 1.2, empty: 1.2 },
+    contentWeights: { monster: 5, treasure: 1.5, elite: 0.4, rest: 0.8, shop: 0.7, event: 1.2, empty: 1 },
     /** 이 층부터 등장 */
-    contentMinFloor: { monster: 1, treasure: 1, elite: 3, rest: 2, shop: 3, event: 2, empty: 1 },
+    contentMinFloor: { monster: 1, treasure: 1, elite: 3, rest: 2, shop: 2, event: 2, empty: 1 },
     /** 층마다 숨은 탈출구 0~2개 */
     exitChances: [0.35, 0.45, 0.2],
     /** 탈출구가 이 층 수 동안 없었으면 다음 층에 꼭 하나 */
-    exitGuaranteeEvery: 3,
+    exitGuaranteeEvery: 2,
     /** 탈출구는 이 거리(px)까지 다가가야 보인다 */
     exitRevealDistance: 130,
     walkSpeed: 280,
     /** 보물 상자가 레시피 두루마리일 확률 (아니면 재료) */
     treasureScrollChance: 0.3,
+    /** 던전 끝 보물창고가 두루마리를 줄 확률 ('레시피 냄새' 던전은 확정) */
+    vaultScrollChance: 0.5,
   },
 
   player: {
@@ -44,10 +54,11 @@ export const BALANCE = {
 
   enemy: {
     /** 기획 초안은 체력 30×1.15^(n-1), 공격 5×1.12^(n-1). 초반이 너무 쉽고 20층이 너무 세서 조정 */
+    /** 10층으로 줄이면서 20층 곡선(1.13, 1.09)을 압축 */
     hpBase: 45,
-    hpGrowth: 1.13,
+    hpGrowth: 1.294,
     atkBase: 6,
-    atkGrowth: 1.09,
+    atkGrowth: 1.199,
     eliteMult: 1.6,
   },
 
@@ -108,6 +119,9 @@ export const BALANCE = {
   fear: {
     max: 10,
     perStairs: 1,
+    /** 던전 하나를 끝낼 때, 어두운 던전에 들어갈 때 */
+    perDungeonClear: 1,
+    darkDungeon: 1,
     restReduce: 3,
     weakHitReduce: 1,
     /** 시야 반경(px): 공포 0일 때 ~ 10일 때 */
@@ -135,7 +149,9 @@ export const BALANCE = {
   /** 재료 드랍 (금화 폐지). 쓰러뜨린 부위에 따라 재료가 다르다 */
   loot: {
     /** 마지막으로 때린 부위의 재료 개수 = 1 + floor((층-1) / perFloorStep) */
-    perFloorStep: 4,
+    perFloorStep: 2,
+    /** '재료 많음' 던전: 몬스터 재료 +1 */
+    richBonus: 1,
     eliteMult: 2,
     /** 정예가 레시피 두루마리를 떨어뜨릴 확률, 공포 결정을 떨어뜨릴 확률 */
     eliteScrollChance: 0.4,
@@ -161,7 +177,7 @@ export const BALANCE = {
 
   fall: {
     /** 층당 낙하 거리 (픽셀) */
-    distancePerFloor: 420,
+    distancePerFloor: 840,
     /** 기본 낙하 속도 (px/s) */
     baseFallSpeed: 110,
     /**
@@ -183,7 +199,7 @@ export const BALANCE = {
     /** 낙하 중 탑 벽에 나타나는 숨은 입구 → 히든 방 */
     hidden: {
       /** 이 층 이상에서 뛰어내릴 때만 나온다 */
-      minFloor: 3,
+      minFloor: 2,
       /** 나올 확률 (기획 초안은 30%, 프로토타입에서 자주 보려고 높여 둠) */
       chance: 0.5,
       /** 낙하 거리 중 몇 % 지점에 나오는지 (범위) */
@@ -204,7 +220,7 @@ export const BALANCE = {
    * 높은 층일수록 세진다: 세기 = 1 + (층 - 1) * intensityPerFloor
    */
   weather: {
-    intensityPerFloor: 0.12,
+    intensityPerFloor: 0.24,
     /** 나올 확률 가중치 */
     weights: { wind: 1, lightning: 1, hail: 1, blizzard: 1 },
     wind: {

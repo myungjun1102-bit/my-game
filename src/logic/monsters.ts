@@ -131,7 +131,7 @@ export const MONSTERS: Monster[] = [
     color: 0x3a2a2a,
     lore: '병을 고치러 탑에 들어갔다가 병 자체가 되었다. 가면 속 향초는 아직도 타고 있다.',
     pattern: '공포 공격을 자주 쓴다. 가면은 단단하고, 가면 틈의 눈이 약점.',
-    minFloor: 4,
+    minFloor: 3,
   },
   {
     id: 'gargoyle',
@@ -153,12 +153,12 @@ export const MONSTERS: Monster[] = [
     color: 0x6a6a72,
     lore: '창문마다 앉아 있는 석상. 탈출하려는 자를 가장 먼저 알아챈다.',
     pattern: '단단하고 느리다. 금이 간 날개가 약점.',
-    minFloor: 6,
+    minFloor: 4,
   },
 ];
 
 export const BOSSES: Record<number, Monster> = {
-  10: {
+  5: {
     id: 'bellringer',
     name: '종지기',
     parts: [
@@ -178,10 +178,10 @@ export const BOSSES: Record<number, Monster> = {
     color: 0x7a5a2a,
     lore: '탑의 한가운데서 공포의 종을 울린다. 종이 울릴 때마다 마을 사람들이 잠에서 비명을 지른다.',
     pattern: '종을 울려 공포를 크게 올린다. 종 치는 팔을 노리면 약해진다.',
-    minFloor: 10,
+    minFloor: 5,
     boss: true,
   },
-  20: {
+  10: {
     id: 'source',
     name: '공포의 근원',
     parts: [
@@ -201,7 +201,7 @@ export const BOSSES: Record<number, Monster> = {
     color: 0x4a1a4a,
     lore: '공포 질병의 근원. 이것이 꾸는 악몽이 탑을 쌓아 올렸다.',
     pattern: '모든 행동을 쓴다. 공포가 높을수록 위험하다.',
-    minFloor: 20,
+    minFloor: 10,
     boss: true,
   },
 };

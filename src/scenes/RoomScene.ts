@@ -21,9 +21,10 @@ import {
   tick,
 } from '../logic/combat';
 import { rollEvent } from '../logic/events';
-import { currentRoom, EXIT_LABEL } from '../logic/floor';
+import { currentRoom, dungeonOf, EXIT_LABEL, isFinalRoom } from '../logic/floor';
 import { recipeById, recipeName, rollScroll, SKILLS } from '../logic/items';
 import {
+  addTo,
   Bag,
   bagValue,
   bagWeight,
@@ -167,7 +168,9 @@ export class RoomScene extends Phaser.Scene {
         return this.startFight(rm.content === 'monster' ? 'combat' : rm.content, m);
       }
       case 'treasure':
-        return this.openTreasure();
+        return this.openTreasure(false);
+      case 'vault':
+        return this.openTreasure(true);
       case 'rest':
         rm.done = true;
         return this.showRest();
@@ -187,22 +190,31 @@ export class RoomScene extends Phaser.Scene {
     return rollScroll(this.rng, this.run.floor, [...state.meta.recipes, ...this.run.scrolls]);
   }
 
-  private openTreasure() {
+  /** 이 방이 '레시피 냄새' 던전의 끝 방이면 두루마리 확정 */
+  private scrollFinal(): boolean {
+    const d = dungeonOf(this.run.map!, this.room);
+    return !!d && d.trait === 'scroll' && isFinalRoom(this.run.map!, this.room);
+  }
+
+  /** 보물 상자 / 보물창고(던전 끝 방: 재료 두 배 + 두루마리 확률) */
+  private openTreasure(vault: boolean) {
     const r = this.run;
     this.room.done = true;
     this.clear();
-    const scroll = this.rng() < BALANCE.floor.treasureScrollChance ? this.rollNewScroll() : null;
-    if (scroll) {
-      r.scrolls.push(scroll);
-      this.ui(text(this, CX, 190, `보물 상자에서 레시피 두루마리를 찾았다!\n${recipeName(recipeById(scroll))}`, 24, '#d6b8ff', 0.5).setAlign('center'));
-      this.ui(text(this, CX, 260, '두루마리는 무게가 없다. 하지만 탈출해야 대장간에 등록된다.', 15, COLORS.dim, 0.5));
-    } else {
-      const bag = treasureMats(r.floor, this.rng);
-      gainMaterials(r, bag);
-      drawRunHud(this, this.hud, r);
-      this.ui(text(this, CX, 200, `보물 상자를 열었다!\n${describeBag(bag)}`, 22, COLORS.gold, 0.5).setAlign('center'));
-      this.ui(text(this, CX, 262, `(무게 +${bagWeight(bag).toFixed(1)}kg)`, 15, COLORS.dim, 0.5));
-    }
+    const f = BALANCE.floor;
+    const scrollChance = this.scrollFinal() ? 1 : vault ? f.vaultScrollChance : f.treasureScrollChance;
+    const scroll = this.rng() < scrollChance ? this.rollNewScroll() : null;
+    const bag = treasureMats(r.floor, this.rng);
+    if (vault) addTo(bag, treasureMats(r.floor, this.rng));
+    if (scroll) r.scrolls.push(scroll);
+    if (vault || !scroll) gainMaterials(r, bag);
+    drawRunHud(this, this.hud, r);
+    const lines = [
+      vault || !scroll ? `${describeBag(bag)} (+${bagWeight(bag).toFixed(1)}kg)` : '',
+      scroll ? `레시피 두루마리: ${recipeName(recipeById(scroll))} (0kg, 탈출해야 등록)` : '',
+    ].filter(Boolean);
+    this.ui(text(this, CX, 170, vault ? '보물창고를 열었다!' : '보물 상자를 열었다!', 26, COLORS.gold, 0.5));
+    this.ui(text(this, CX, 240, lines.join('\n'), 17, scroll ? '#d6b8ff' : COLORS.gold, 0.5).setAlign('center'));
     this.continueButton('계속 탐색하기', () => this.backToFloor());
   }
 
@@ -605,11 +617,14 @@ export class RoomScene extends Phaser.Scene {
     // 재료: 쓰러뜨린 부위에 따라 다르다
     const killPart = m.parts.find((p) => p.id === f.battle.killPart);
     const bag: Bag = battleDrops(killPart?.drop ?? m.baseDrop, m.baseDrop, r.floor, f.kind, this.rng);
+    const dg = f.kind === 'hidden' ? null : dungeonOf(r.map!, this.room);
+    if (dg?.trait === 'rich') addTo(bag, { [killPart?.drop ?? m.baseDrop]: BALANCE.loot.richBonus });
     gainMaterials(r, bag);
     const howNote = killPart ? `${killPart.name}을(를) 노려 쓰러뜨렸다` : '쓰러뜨렸다';
     // 레시피 두루마리: 보스는 반드시, 정예는 확률
     const elite = f.kind === 'elite' || f.kind === 'hidden';
-    const scroll = f.kind === 'boss' || (elite && this.rng() < BALANCE.loot.eliteScrollChance) ? this.rollNewScroll() : null;
+    const sure = f.kind === 'boss' || (f.kind !== 'hidden' && this.scrollFinal());
+    const scroll = sure || (elite && this.rng() < BALANCE.loot.eliteScrollChance) ? this.rollNewScroll() : null;
     if (scroll) r.scrolls.push(scroll);
     const lootLines = [
       `재료: ${describeBag(bag)} (+${bagWeight(bag).toFixed(1)}kg)`,

@@ -212,7 +212,7 @@ export function enhanceCost(item: Item): Bag {
 
 /** 탑에서 나오는 레시피 두루마리: 아직 모르는 것 중 층에 맞는 등급 */
 export function rollScroll(rng: Rng, floor: number, known: string[]): string | null {
-  const maxTier = floor >= 10 ? 2 : floor >= 4 ? 1 : 0;
+  const maxTier = floor >= 6 ? 2 : floor >= 3 ? 1 : 0;
   const tiers: Rarity[] = ['common', 'rare', 'legend'];
   const pool = RECIPES.filter((r) => !known.includes(r.id) && tiers.indexOf(r.rarity) <= maxTier);
   if (!pool.length) return null;

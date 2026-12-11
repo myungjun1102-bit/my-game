@@ -2,7 +2,9 @@ import Phaser from 'phaser';
 import { BALANCE } from '../balance';
 import {
   applyWatchtower,
+  clearedCount,
   CONTENT_LABEL,
+  dungeonOf,
   currentRoom,
   Door,
   EXIT_LABEL,
@@ -11,6 +13,10 @@ import {
   generateFloor,
   knownExitIn,
   Room,
+  stairsOpen,
+  TRAIT_HINT,
+  TRAIT_LABEL,
+  updateCleared,
   visionRadius,
 } from '../logic/floor';
 import { BOSSES, monsterById, rollMonster } from '../logic/monsters';
@@ -33,7 +39,7 @@ type Target =
   | { kind: 'stairs' };
 
 /**
- * 층 탐색: 방 여러 개가 문으로 이어져 있다. 지금 있는 방 하나를 옆에서 본 모습으로 보여 준다.
+ * 층 탐색: 입구 홀 + 던전 3개. 지금 있는 방 하나를 옆에서 본 모습으로 보여 준다.
  * 층에 올라오거나 문으로 방에 들어가면 항상 방 가운데에서 시작한다.
  * A/D 또는 ←→ 이동, W/↑/Space 조사. 몬스터에 닿으면 전투.
  */
@@ -82,6 +88,22 @@ export class FloorScene extends Phaser.Scene {
     if (data?.arrived) r.playerX = this.room.width / 2; // 항상 방 가운데에서 시작
     state.meta.bestFloor = Math.max(state.meta.bestFloor, r.floor);
 
+    // 던전 클리어 (끝 방을 처리하고 돌아왔을 때) → 공포 +1
+    const notes: string[] = [];
+    for (const d of updateCleared(this.map)) {
+      addFear(r, BALANCE.fear.perDungeonClear);
+      notes.push(`'${TRAIT_LABEL[d.trait]}' 던전 클리어! (공포 +${BALANCE.fear.perDungeonClear})`);
+    }
+    // 어두운 던전에 처음 들어가면 공포 +1
+    const dg = dungeonOf(this.map, this.room);
+    if (dg && !dg.entered) {
+      dg.entered = true;
+      if (dg.trait === 'dark') {
+        addFear(r, BALANCE.fear.darkDungeon);
+        notes.push(`빛이 없다… (공포 +${BALANCE.fear.darkDungeon})`);
+      }
+    }
+
     this.cameras.main.setBounds(0, 0, this.room.width, H);
     this.world = this.add.container();
     this.drawRoom();
@@ -94,18 +116,22 @@ export class FloorScene extends Phaser.Scene {
     this.dark = this.add.image(0, 0, fearDarkness(this, r.fear)).setDepth(50);
     this.hud = this.add.container();
     drawRunHud(this, this.hud, r);
-    const visited = this.map.rooms.filter((x) => x.visited).length;
-    text(this, W - 14, 64, `가본 방 ${visited} / ${this.map.rooms.length}`, 13, COLORS.dim, 1).setOrigin(1, 0).setScrollFactor(0).setDepth(101);
+    const where = dg
+      ? `던전 '${TRAIT_LABEL[dg.trait]}' · 방 ${dg.rooms.indexOf(this.room.id) + 1} / ${dg.rooms.length}`
+      : this.map.bossFloor
+        ? '입구 홀 · 보스가 계단을 막고 있다'
+        : `입구 홀 · 던전 클리어 ${clearedCount(this.map)} / ${BALANCE.floor.dungeonsToClear}`;
+    text(this, W - 14, 64, where, 13, COLORS.dim, 1).setOrigin(1, 0).setScrollFactor(0).setDepth(101);
     text(this, W / 2, H - 52, 'A D / ← → 이동 · W / ↑ / Space 조사 · 몬스터에 닿으면 전투', 13, COLORS.dim, 0.5).setScrollFactor(0).setDepth(101).setStroke('#000', 3);
 
     const banner =
       data?.arrived === 'floor'
         ? this.map.bossFloor
           ? `${r.floor}층 — 무언가 거대한 것이 있다`
-          : `${r.floor}층`
-        : '';
+          : `${r.floor}층 — 던전 ${BALANCE.floor.dungeonsToClear}곳을 끝내면 계단이 열린다`
+        : notes.join('\n');
     if (banner) {
-      const t = text(this, W / 2, 140, banner, 30, COLORS.gold, 0.5)
+      const t = text(this, W / 2, 140, banner, data?.arrived === 'floor' ? 26 : 22, COLORS.gold, 0.5)
         .setScrollFactor(0)
         .setDepth(102)
         .setStroke('#000', 5);
@@ -140,7 +166,16 @@ export class FloorScene extends Phaser.Scene {
     // 문
     for (const d of rm.doors) {
       const to = this.map.rooms[d.to];
-      const label = to.visited ? `${CONTENT_LABEL[to.content]}${to.done ? ' ✓' : ''}${knownExitIn(to) ? ' · 탈출구' : ''}` : '?';
+      const toD = dungeonOf(this.map, to);
+      const exitKnown = toD ? toD.rooms.some((id) => knownExitIn(this.map.rooms[id])) : false;
+      const label =
+        rm.dungeon === null && toD
+          ? `${TRAIT_LABEL[toD.trait]}${toD.cleared ? ' ✓' : ''}${exitKnown ? ' · 탈출구' : ''}`
+          : to.dungeon === null
+            ? '입구 홀'
+            : to.visited
+              ? `${CONTENT_LABEL[to.content]}${to.done ? ' ✓' : ''}${knownExitIn(to) ? ' · 탈출구' : ''}`
+              : '?';
       const edge = d.slot !== 'mid';
       add(this.add.rectangle(d.x, FLOOR_Y - 55, edge ? 70 : 60, 110, edge ? 0x0d0c12 : 0x3b2a1e).setStrokeStyle(3, 0x6b5236));
       add(text(this, d.x, FLOOR_Y - 55, edge ? (d.slot === 'left' ? '◀' : '▶') : '', 20, COLORS.dim, 0.5));
@@ -151,8 +186,9 @@ export class FloorScene extends Phaser.Scene {
     // 계단
     if (rm.stairsX !== null) {
       for (let i = 0; i < 6; i++) add(this.add.rectangle(rm.stairsX - 50 + i * 18, FLOOR_Y - i * 22, 22, 22 + i * 22, 0x4a4258).setOrigin(0, 1));
-      const locked = this.map.bossFloor && !this.map.bossDefeated;
-      add(text(this, rm.stairsX, FLOOR_Y - 170, locked ? '계단 (잠김)' : this.run.floor >= BALANCE.floors ? '옥상 ↑' : '계단 ↑', 15, locked ? COLORS.bad : COLORS.text, 0.5));
+      const locked = !stairsOpen(this.map);
+      const lockLabel = this.map.bossFloor ? '계단 (보스가 막고 있다)' : `계단 (던전 ${clearedCount(this.map)}/${BALANCE.floor.dungeonsToClear})`;
+      add(text(this, rm.stairsX, FLOOR_Y - 170, locked ? lockLabel : this.run.floor >= BALANCE.floors ? '옥상 ↑' : '계단 ↑', 15, locked ? COLORS.bad : COLORS.text, 0.5));
     }
 
     this.drawContent();
@@ -165,7 +201,7 @@ export class FloorScene extends Phaser.Scene {
     const add = this.add_.bind(this);
     const x = rm.contentX;
     if (rm.done) {
-      if (rm.content === 'treasure') add(this.add.rectangle(x, FLOOR_Y - 16, 44, 32, 0x3a3020).setStrokeStyle(2, 0x5a4a30));
+      if (rm.content === 'treasure' || rm.content === 'vault') add(this.add.rectangle(x, FLOOR_Y - 16, 44, 32, 0x3a3020).setStrokeStyle(2, 0x5a4a30));
       return;
     }
     switch (rm.content) {
@@ -184,6 +220,10 @@ export class FloorScene extends Phaser.Scene {
       case 'treasure':
         add(this.add.rectangle(x, FLOOR_Y - 16, 44, 32, 0x9a7a2a).setStrokeStyle(2, 0xffd966));
         add(text(this, x, FLOOR_Y - 46, '보물 상자', 13, COLORS.gold, 0.5));
+        break;
+      case 'vault':
+        add(this.add.rectangle(x, FLOOR_Y - 28, 90, 56, 0x9a7a2a).setStrokeStyle(3, 0xffd966));
+        add(text(this, x, FLOOR_Y - 72, '보물창고', 14, COLORS.gold, 0.5));
         break;
       case 'rest':
         add(this.add.rectangle(x, FLOOR_Y - 12, 40, 24, 0xd9782a));
@@ -254,7 +294,7 @@ export class FloorScene extends Phaser.Scene {
     const near = (tx: number) => Math.abs(tx - x) < REACH;
     const door = rm.doors.find((d) => near(d.x));
     if (door) return { kind: 'door', door };
-    if (!rm.done && ['treasure', 'rest', 'shop', 'event'].includes(rm.content) && near(rm.contentX)) return { kind: 'content' };
+    if (!rm.done && ['treasure', 'vault', 'rest', 'shop', 'event'].includes(rm.content) && near(rm.contentX)) return { kind: 'content' };
     const ei = rm.exits.findIndex((e) => e.revealed && near(e.x));
     if (ei >= 0) return { kind: 'exit', index: ei };
     if (rm.stairsX !== null && Math.abs(rm.stairsX - x) < 70) return { kind: 'stairs' };
@@ -264,14 +304,18 @@ export class FloorScene extends Phaser.Scene {
   private targetLabel(t: Target): string {
     const rm = this.room;
     switch (t.kind) {
-      case 'door':
-        return '[W] 문으로 가기';
+      case 'door': {
+        const to = this.map.rooms[t.door.to];
+        const d = dungeonOf(this.map, to);
+        if (rm.dungeon === null && d) return `[W] 던전 들어가기 — ${TRAIT_HINT[d.trait]}${d.cleared ? ' (클리어)' : ''}`;
+        return to.dungeon === null ? '[W] 입구 홀로' : '[W] 문으로 가기';
+      }
       case 'content':
-        return { treasure: '[W] 상자 열기', rest: '[W] 쉬기', shop: '[W] 상인과 거래', event: '[W] 살펴보기' }[rm.content as 'treasure'] ?? '';
+        return { treasure: '[W] 상자 열기', vault: '[W] 보물창고 열기', rest: '[W] 쉬기', shop: '[W] 상인과 거래', event: '[W] 살펴보기' }[rm.content as 'treasure'] ?? '';
       case 'exit':
         return `[W] ${EXIT_LABEL[rm.exits[t.index].type]} 열기`;
       case 'stairs':
-        if (this.map.bossFloor && !this.map.bossDefeated) return '보스를 쓰러뜨려야 열린다';
+        if (!stairsOpen(this.map)) return this.map.bossFloor ? '보스를 쓰러뜨려야 열린다' : `던전 ${BALANCE.floor.dungeonsToClear}곳을 끝내야 열린다 (${clearedCount(this.map)}/${BALANCE.floor.dungeonsToClear})`;
         return this.run.floor >= BALANCE.floors ? '[W] 옥상으로' : '[W] 위층으로 (공포 +1)';
     }
   }
@@ -288,7 +332,7 @@ export class FloorScene extends Phaser.Scene {
     } else if (t.kind === 'exit') {
       this.go('Room', { mode: 'exit', exit: t.index });
     } else {
-      if (this.map.bossFloor && !this.map.bossDefeated) return;
+      if (!stairsOpen(this.map)) return;
       if (r.floor >= BALANCE.floors) {
         this.go('Room', { mode: 'roof' });
         return;
