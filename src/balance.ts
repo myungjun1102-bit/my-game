@@ -18,19 +18,24 @@ export const BALANCE = {
     hallWidth: 1500,
     hallDoorX: [250, 500, 1010],
     dungeons: 3,
-    dungeonRoomsMin: 3,
-    dungeonRoomsMax: 4,
+    dungeonRoomsMin: 6,
+    dungeonRoomsMax: 8,
+    /** 던전에 잠긴 방(막다른 방, 열쇠는 던전 안 다른 방)이 있을 확률 */
+    lockedChance: 0.6,
+    /** 함정 피해 = base + perFloor × 층 */
+    trapBase: 6,
+    trapPerFloor: 2,
     /** 계단이 열리려면 클리어해야 하는 던전 수 */
     dungeonsToClear: 2,
     /** 끝 방이 정예일 확률 (아니면 보물창고) */
     eliteFinalChance: 0.5,
     /** 방 너비(px) 범위 */
-    roomWidthMin: 1100,
-    roomWidthMax: 1700,
+    roomWidthMin: 1000,
+    roomWidthMax: 1400,
     /** 방 내용물 가중치 (첫 방과 계단 방 제외) */
-    contentWeights: { monster: 5, treasure: 1.5, elite: 0.4, rest: 0.8, shop: 0.7, event: 1.2, empty: 1 },
+    contentWeights: { monster: 4, treasure: 1.2, elite: 0.4, trap: 1, rest: 0.6, shop: 0.5, event: 1, empty: 1 },
     /** 이 층부터 등장 */
-    contentMinFloor: { monster: 1, treasure: 1, elite: 3, rest: 2, shop: 2, event: 2, empty: 1 },
+    contentMinFloor: { monster: 1, treasure: 1, elite: 3, trap: 1, rest: 1, shop: 2, event: 2, empty: 1 },
     /** 층마다 숨은 탈출구 0~2개 */
     exitChances: [0.35, 0.45, 0.2],
     /** 탈출구가 이 층 수 동안 없었으면 다음 층에 꼭 하나 */

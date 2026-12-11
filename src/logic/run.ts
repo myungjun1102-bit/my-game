@@ -46,7 +46,7 @@ export function canopyInfo(id: CanopyId) {
 
 export function newRun(meta: MetaSave, seed: number): RunState {
   const run: RunState = {
-    floor: 1,
+    floor: Math.max(1, Math.min(meta.startFloor ?? 1, meta.unlockedFloor ?? 1)),
     hp: 0,
     equipment: loadoutItems(meta),
     materials: {},

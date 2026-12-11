@@ -283,35 +283,51 @@ describe('materials and crafting', () => {
 });
 
 describe('floor map', () => {
-  it('hall with 3 doors into 3 dungeons of 3-4 rooms; the last room is an elite or a vault', () => {
+  it('hall with 3 doors into 3 branching dungeons of 6-8 rooms; deepest room is an elite or a vault', () => {
     for (let s = 0; s < 40; s++) {
       const m = generateFloor(s, 3, 0);
       expect(m.dungeons).toHaveLength(3);
       expect(m.rooms[0].doors).toHaveLength(3);
-      expect(m.rooms[0].stairsX).not.toBeNull();
       expect(new Set(m.dungeons.map((d) => d.trait)).size).toBe(3);
       for (const d of m.dungeons) {
-        expect(d.rooms.length).toBeGreaterThanOrEqual(3);
-        expect(d.rooms.length).toBeLessThanOrEqual(4);
-        expect(['elite', 'vault']).toContain(m.rooms[d.rooms[d.rooms.length - 1]].content);
-      }
-      for (const r of m.rooms) {
-        for (const d of r.doors) {
-          // 문은 양쪽으로 이어져 있다
-          expect(m.rooms[d.to].doors.some((x) => x.to === r.id)).toBe(true);
-          // 가운데(시작 위치)와 겹치지 않는다
-          expect(Math.abs(d.x - r.width / 2)).toBeGreaterThan(100);
+        expect(d.rooms.length).toBeGreaterThanOrEqual(6);
+        expect(d.rooms.length).toBeLessThanOrEqual(8);
+        expect(['elite', 'vault']).toContain(m.rooms[d.final].content);
+        // 모든 방에 갈 수 있다 (홀에서 출발)
+        const seen = new Set([d.rooms[0]]);
+        const q = [d.rooms[0]];
+        while (q.length) for (const dr of m.rooms[q.shift()!].doors) if (dr.to !== 0 && !seen.has(dr.to)) (seen.add(dr.to), q.push(dr.to));
+        expect(seen.size).toBe(d.rooms.length);
+        // 잠긴 방이 있으면 열쇠가 다른 방에 있다
+        if (d.locked !== null) {
+          expect(m.rooms[d.locked].doors).toHaveLength(1);
+          expect(d.rooms.filter((id) => (m.rooms[id].keyX ?? 0) > 0)).toHaveLength(1);
         }
       }
-      // 탈출구는 던전 안에만
-      expect(m.rooms[0].exits).toHaveLength(0);
+      for (const r of m.rooms) {
+        expect(new Set(r.doors.map((d) => d.slot)).size === r.doors.length || r.dungeon === null).toBe(true);
+        for (const d of r.doors) {
+          expect(m.rooms[d.to].doors.some((x) => x.to === r.id)).toBe(true);
+          expect(Math.abs(d.x - r.width / 2)).toBeGreaterThan(100);
+        }
+        // 탈출구는 탈출 방에만
+        if (r.exits.length) expect(r.content).toBe('exitroom');
+      }
     }
+  });
+
+  it('start floor: any floor reached by stairs', () => {
+    const s = defaultSave();
+    s.startFloor = 4;
+    expect(newRun(s, 1).floor).toBe(1);
+    s.unlockedFloor = 6;
+    expect(newRun(s, 1).floor).toBe(4);
   });
 
   it('stairs open after clearing 2 dungeons (boss floors: after the boss)', () => {
     const m = generateFloor(3, 2, 0);
     expect(stairsOpen(m)).toBe(false);
-    for (const d of m.dungeons.slice(0, 2)) m.rooms[d.rooms[d.rooms.length - 1]].done = true;
+    for (const d of m.dungeons.slice(0, 2)) m.rooms[d.final].done = true;
     expect(updateCleared(m)).toHaveLength(2);
     expect(updateCleared(m)).toHaveLength(0);
     expect(stairsOpen(m)).toBe(true);

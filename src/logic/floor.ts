@@ -4,7 +4,8 @@ import { makeRng, Rng } from './rng';
 /**
  * 층 지도 (2026-12-11 사용자 변경): 층 = 입구 홀 + 던전 3개.
  * - 홀에 문 3개. 문 위에 던전 성격 힌트(재료 많음·레시피 냄새·어두움 등)가 보인다.
- * - 던전은 방 3~4개가 일렬로 이어져 있고, 끝 방에 정예 또는 보물창고가 있다.
+ * - 던전은 방 6~8개가 문·사다리로 갈라진 작은 지도(갈림길·막다른 곳). 가장 깊은 방에 정예 또는 보물창고.
+ *   방 종류: 몬스터·정예·보물·잠긴 방(던전 안 열쇠)·함정·휴식·상인·이벤트·탈출 방. 들어가기 전엔 모른다.
  * - 던전 2곳을 끝내면 홀의 위층 계단이 열린다. 보스 층은 홀에서 보스가 계단을 막고 있다.
  * - 방에 들어가면 항상 그 방 가운데에서 시작한다. 탈출구(창문·발코니·벽 틈)는 던전 안에 숨어 있다.
  * - 공포는 맵을 바꾸지 않는다. 시야와 정보가 줄어들 뿐이다 (FloorScene, RoomScene).
@@ -12,7 +13,21 @@ import { makeRng, Rng } from './rng';
 export type ExitType = 'window' | 'balcony' | 'crack';
 export const EXIT_LABEL: Record<ExitType, string> = { window: '창문', balcony: '발코니', crack: '벽 틈' };
 
-export type ContentKind = 'start' | 'monster' | 'elite' | 'treasure' | 'vault' | 'rest' | 'shop' | 'event' | 'empty' | 'stairs' | 'boss';
+export type ContentKind =
+  | 'start'
+  | 'monster'
+  | 'elite'
+  | 'treasure'
+  | 'vault'
+  | 'locked'
+  | 'trap'
+  | 'exitroom'
+  | 'rest'
+  | 'shop'
+  | 'event'
+  | 'empty'
+  | 'stairs'
+  | 'boss';
 
 export const CONTENT_LABEL: Record<ContentKind, string> = {
   start: '처음 방',
@@ -20,6 +35,9 @@ export const CONTENT_LABEL: Record<ContentKind, string> = {
   elite: '정예',
   treasure: '보물',
   vault: '보물창고',
+  locked: '잠긴 방',
+  trap: '함정',
+  exitroom: '탈출 방',
   rest: '휴식',
   shop: '상점',
   event: '이벤트',
@@ -60,6 +78,8 @@ export interface Room {
   visited: boolean;
   /** 어느 던전의 방인지 (홀이면 null) */
   dungeon: number | null;
+  /** 이 방에 떨어진 열쇠 위치 (잠긴 방 열쇠) */
+  keyX: number | null;
 }
 
 /** 던전 성격: 문 위에 힌트로 보인다 */
@@ -82,8 +102,13 @@ export const TRAIT_HINT: Record<Trait, string> = {
 export interface Dungeon {
   id: number;
   trait: Trait;
-  /** 방 번호 (입구부터 끝까지) */
+  /** 방 번호 (rooms[0] = 입구) */
   rooms: number[];
+  /** 가장 깊은 방 (정예 또는 보물창고). 처리하면 클리어 */
+  final: number;
+  /** 잠긴 방과, 열쇠를 주웠는지 */
+  locked: number | null;
+  hasKey: boolean;
   /** 끝 방이 처리되면 클리어 */
   cleared: boolean;
   /** 클리어 보상(공포)을 이미 줬는지 */
@@ -125,7 +150,7 @@ function rollExitCount(rng: Rng): number {
 const TRAITS: Trait[] = ['rich', 'scroll', 'dark', 'beast', 'calm'];
 
 function newRoom(id: number, width: number, dungeon: number | null): Room {
-  return { id, width, doors: [], content: 'empty', done: false, contentX: 0, stairsX: null, exits: [], visited: false, dungeon };
+  return { id, width, doors: [], content: 'empty', done: false, contentX: 0, stairsX: null, exits: [], visited: false, dungeon, keyX: null };
 }
 
 export function generateFloor(seed: number, floor: number, floorsSinceExit: number): FloorMap {
@@ -142,6 +167,17 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
   const rooms: Room[] = [hall];
 
   const traits = [...TRAITS].sort(() => rng() - 0.5).slice(0, f.dungeons);
+  const freeSlots = (r: Room) => (['left', 'right', 'mid'] as DoorSlot[]).filter((sl) => !r.doors.some((d) => d.slot === sl));
+  const OPP: Record<DoorSlot, DoorSlot> = { left: 'right', right: 'left', mid: 'mid' };
+  const link = (a: Room, b: Room, slotA?: DoorSlot) => {
+    const sa = freeSlots(a);
+    const sb = freeSlots(b);
+    const A = slotA ?? sa[Math.floor(rng() * sa.length)];
+    const B = sb.includes(OPP[A]) ? OPP[A] : sb[Math.floor(rng() * sb.length)];
+    a.doors.push({ slot: A, x: 0, to: b.id });
+    b.doors.push({ slot: B, x: 0, to: a.id });
+  };
+
   const dungeons: Dungeon[] = traits.map((trait, d) => {
     const n = f.dungeonRoomsMin + Math.floor(rng() * (f.dungeonRoomsMax - f.dungeonRoomsMin + 1));
     const ids: number[] = [];
@@ -150,57 +186,92 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
       rooms.push(r);
       ids.push(r.id);
     }
-    // 일렬로 잇기: 왼쪽 문 = 돌아가기(첫 방은 홀로), 오른쪽 문 = 다음 방
+    const dr = ids.map((id) => rooms[id]);
+    // 입구: 왼쪽 문 = 홀로 돌아가기
     hall.doors.push({ slot: 'mid', x: f.hallDoorX[d], to: ids[0] });
-    ids.forEach((id, k) => {
-      const r = rooms[id];
-      r.doors.push({ slot: 'left', x: 70, to: k === 0 ? 0 : ids[k - 1] });
-      if (k < ids.length - 1) r.doors.push({ slot: 'right', x: r.width - 70, to: ids[k + 1] });
-    });
-    // 내용물
+    dr[0].doors.push({ slot: 'left', x: 70, to: 0 });
+    // 갈림길 지도: 새 방을 빈 문 자리가 있는 방에 붙인다 (나무 모양 → 갈림길·막다른 곳). 가운데 문 = 사다리
+    const depth = [0];
+    for (let k = 1; k < n; k++) {
+      const cands = dr.slice(0, k).filter((r) => freeSlots(r).length > 0);
+      const parent = cands[Math.floor(rng() * cands.length)];
+      link(parent, dr[k]);
+      depth[k] = depth[dr.indexOf(parent)] + 1;
+    }
+    // 가장 깊은 방 = 끝 방
+    const finalIdx = depth.indexOf(Math.max(...depth));
+    const final = dr[finalIdx];
+    final.content = trait === 'beast' ? 'elite' : trait === 'rich' ? 'vault' : rng() < f.eliteFinalChance ? 'elite' : 'vault';
+
+    // 막다른 방(문 1개, 입구·끝 방 제외) 하나를 잠긴 방으로
+    const deadEnds = dr.filter((r, k) => k !== 0 && r !== final && r.doors.length === 1);
+    let locked: number | null = null;
+    if (deadEnds.length && rng() < f.lockedChance) {
+      const lr = deadEnds[Math.floor(rng() * deadEnds.length)];
+      lr.content = 'locked';
+      locked = lr.id;
+    }
+
+    // 나머지 방 내용물
     const w: Record<string, number> = { ...f.contentWeights };
     if (trait === 'rich') w.treasure *= 2.5;
     if (trait === 'beast') (w.monster *= 1.8), (w.empty *= 0.3);
-    if (trait === 'calm') (w.monster *= 0.5), (w.rest *= 1.5);
-    ids.slice(0, -1).forEach((id) => {
-      rooms[id].content = weighted(rng, w as typeof f.contentWeights, (k) => floor >= f.contentMinFloor[k]);
-    });
-    if (trait === 'calm' && !ids.slice(0, -1).some((id) => rooms[id].content === 'rest')) rooms[ids[0]].content = 'rest';
-    // 끝 방: 정예 또는 보물창고
-    const last = rooms[ids[ids.length - 1]];
-    last.content = trait === 'beast' ? 'elite' : trait === 'rich' ? 'vault' : rng() < f.eliteFinalChance ? 'elite' : 'vault';
-    return { id: d, trait, rooms: ids, cleared: false, rewarded: false, entered: false };
-  });
-  if (floor === 1) {
-    // 첫 층은 던전마다 첫 방에 쉬운 몬스터
-    for (const d of dungeons) if (rooms[d.rooms[0]].content !== 'elite' && d.rooms.length > 1) rooms[d.rooms[0]].content = 'monster';
-  }
+    if (trait === 'calm') (w.monster *= 0.5), (w.rest *= 1.5), (w.trap *= 0.5);
+    const rest = dr.filter((r) => r !== final && r.id !== locked);
+    rest.forEach((r) => (r.content = weighted(rng, w as typeof f.contentWeights, (k) => floor >= f.contentMinFloor[k])));
+    if (trait === 'calm' && !rest.some((r) => r.content === 'rest')) rest[rest.length - 1].content = 'rest';
+    if (floor === 1 && dr[0].content !== 'monster') dr[0].content = 'monster';
 
-  // 내용물 위치 (문·가운데와 겹치지 않게)
-  const taken = (r: Room) => [r.width / 2, ...r.doors.map((d) => d.x), ...(r.stairsX ? [r.stairsX] : []), ...r.exits.map((e) => e.x)];
-  const spot = (r: Room, gap = 110): number | null => {
-    for (let t = 0; t < 40; t++) {
-      const x = Math.round(130 + rng() * (r.width - 260));
-      if (taken(r).every((o) => Math.abs(o - x) > gap) && (r.contentX === 0 || Math.abs(r.contentX - x) > gap)) return x;
+    // 열쇠: 잠긴 방이 아닌 다른 방 어딘가
+    if (locked !== null) {
+      const holders = rest.filter((r) => r.id !== ids[0] || rest.length === 1);
+      holders[Math.floor(rng() * holders.length)].keyX = -1;
     }
-    return null;
-  };
+    return { id: d, trait, rooms: ids, final: final.id, locked, hasKey: false, cleared: false, rewarded: false, entered: false };
+  });
+
+  // 문 위치: 왼쪽 끝, 오른쪽 끝, 가운데 문(사다리)은 가운데(시작 위치)를 피한 어딘가
   for (const r of rooms) {
-    if (r.dungeon !== null && r.content !== 'empty') r.contentX = spot(r) ?? Math.round(r.width / 2 + 200);
+    if (r.dungeon === null) continue;
+    for (const d of r.doors) {
+      if (d.slot === 'left') d.x = 70;
+      else if (d.slot === 'right') d.x = r.width - 70;
+      else d.x = Math.round(r.width / 2 + (rng() < 0.5 ? -1 : 1) * (180 + rng() * (r.width / 2 - 330)));
+    }
   }
 
-  // 탈출구: 던전 안에 숨어 있다 (보스 층에도 던전에는 있을 수 있음). 어두운 던전은 하나 더
-  const dungeonRooms = rooms.filter((r) => r.dungeon !== null);
+  // 탈출 방: 층마다 0~2개 (없던 층 다음엔 1개 보장), 어두운 던전엔 하나 더
+  const types: ExitType[] = ['window', 'balcony', 'crack'];
+  const canBeExit = (r: Room) => r.dungeon !== null && !['elite', 'vault', 'locked', 'exitroom'].includes(r.content) && r.id !== dungeons[r.dungeon].rooms[0];
+  const makeExitRoom = (pool: Room[]) => {
+    const c = pool.filter(canBeExit);
+    if (!c.length) return;
+    const r = c[Math.floor(rng() * c.length)];
+    r.content = 'exitroom';
+    r.exits.push({ x: 0, type: types[Math.floor(rng() * types.length)], revealed: false });
+  };
   let exitCount = rollExitCount(rng);
   if (exitCount === 0 && floorsSinceExit + 1 >= f.exitGuaranteeEvery) exitCount = 1;
-  const types: ExitType[] = ['window', 'balcony', 'crack'];
-  const placeExit = (r: Room) => {
-    const x = spot(r);
-    if (x !== null) r.exits.push({ x, type: types[Math.floor(rng() * types.length)], revealed: false });
-  };
-  for (let i = 0; i < exitCount; i++) placeExit(dungeonRooms[Math.floor(rng() * dungeonRooms.length)]);
+  for (let i = 0; i < exitCount; i++) makeExitRoom(rooms);
   const dark = dungeons.find((d) => d.trait === 'dark');
-  if (dark) placeExit(rooms[dark.rooms[Math.floor(rng() * dark.rooms.length)]]);
+  if (dark) makeExitRoom(dark.rooms.map((id) => rooms[id]));
+
+  // 내용물·열쇠·탈출구 위치 (문·가운데와 겹치지 않게)
+  const taken = (r: Room) => [r.width / 2, ...r.doors.map((d) => d.x), ...r.exits.map((e) => e.x).filter((x) => x > 0)];
+  const spot = (r: Room, gap = 110): number => {
+    for (let t = 0; t < 60; t++) {
+      const x = Math.round(130 + rng() * (r.width - 260));
+      const others = [...taken(r), ...(r.contentX ? [r.contentX] : []), ...(r.keyX && r.keyX > 0 ? [r.keyX] : [])];
+      if (others.every((o) => Math.abs(o - x) > gap)) return x;
+    }
+    return Math.round(r.width / 2 + 200);
+  };
+  for (const r of rooms) {
+    if (r.dungeon === null) continue;
+    if (!['empty', 'exitroom'].includes(r.content)) r.contentX = spot(r);
+    for (const e of r.exits) e.x = spot(r);
+    if (r.keyX === -1) r.keyX = spot(r, 80);
+  }
 
   return { floor, rooms, current: 0, bossFloor: isBoss, bossDefeated: false, exitCount: rooms.reduce((s, r) => s + r.exits.length, 0), dungeons };
 }
@@ -219,8 +290,7 @@ export function clearedCount(map: FloorMap): number {
 export function updateCleared(map: FloorMap): Dungeon[] {
   const fresh: Dungeon[] = [];
   for (const d of map.dungeons) {
-    const last = map.rooms[d.rooms[d.rooms.length - 1]];
-    if (!d.cleared && last.done) d.cleared = true;
+    if (!d.cleared && map.rooms[d.final].done) d.cleared = true;
     if (d.cleared && !d.rewarded) {
       d.rewarded = true;
       fresh.push(d);
@@ -236,7 +306,7 @@ export function dungeonOf(map: FloorMap, room: Room): Dungeon | null {
 /** 끝 방인지 */
 export function isFinalRoom(map: FloorMap, room: Room): boolean {
   const d = dungeonOf(map, room);
-  return !!d && d.rooms[d.rooms.length - 1] === room.id;
+  return !!d && d.final === room.id;
 }
 
 export function currentRoom(map: FloorMap): Room {

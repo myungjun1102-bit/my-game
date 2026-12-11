@@ -170,6 +170,7 @@ export class RoomScene extends Phaser.Scene {
       case 'treasure':
         return this.openTreasure(false);
       case 'vault':
+      case 'locked':
         return this.openTreasure(true);
       case 'rest':
         rm.done = true;

@@ -26,6 +26,10 @@ export interface MetaSave {
   bestiary: Record<string, BestiaryEntry>;
   runs: number;
   bestFloor: number;
+  /** 계단으로 올라가 본 가장 높은 층 (마을에서 여기까지 아무 층에서나 시작 가능) */
+  unlockedFloor: number;
+  /** 다음 판 시작 층 */
+  startFloor: number;
   escapes: number;
   cures: number;
 }
@@ -44,6 +48,8 @@ export function defaultSave(): MetaSave {
     bestiary: {},
     runs: 0,
     bestFloor: 0,
+    unlockedFloor: 1,
+    startFloor: 1,
     escapes: 0,
     cures: 0,
   };

@@ -90,7 +90,17 @@ export class TownScene extends Phaser.Scene {
       COLORS.text,
     );
 
-    button(this, 830, 400, 200, 70, '탑에 오르기', () => {
+    // 시작 층: 계단으로 올라가 본 층까지 아무 데서나
+    const sf = Math.min(m.startFloor, m.unlockedFloor);
+    const setStart = (v: number) => {
+      m.startFloor = Phaser.Math.Clamp(v, 1, m.unlockedFloor);
+      saveMeta();
+      this.scene.restart();
+    };
+    text(this, 830, 338, `시작 층 ${sf}층 (최대 ${m.unlockedFloor}층)`, 14, COLORS.text, 0.5);
+    button(this, 760, 362, 44, 28, '◀', () => setStart(sf - 1), { key: 'Q', size: 12, enabled: sf > 1 });
+    button(this, 900, 362, 44, 28, '▶', () => setStart(sf + 1), { key: 'E', size: 12, enabled: sf < m.unlockedFloor });
+    button(this, 830, 420, 200, 64, '탑에 오르기', () => {
       state.run = newRun(m, (Date.now() & 0x7fffffff) >>> 0);
       saveMeta();
       this.scene.start('Floor');
