@@ -260,9 +260,11 @@ export function generateFloor(seed: number, floor: number, floorsSinceExit: numb
   const taken = (r: Room) => [r.width / 2, ...r.doors.map((d) => d.x), ...r.exits.map((e) => e.x).filter((x) => x > 0)];
   const spot = (r: Room, gap = 110): number => {
     for (let t = 0; t < 60; t++) {
+      // 문 앞에서 시작하므로 몬스터·함정은 문에서 더 떨어뜨린다
+      const doorGap = ['monster', 'elite', 'trap'].includes(r.content) ? f.dangerDoorGap : gap;
       const x = Math.round(130 + rng() * (r.width - 260));
       const others = [...taken(r), ...(r.contentX ? [r.contentX] : []), ...(r.keyX && r.keyX > 0 ? [r.keyX] : [])];
-      if (others.every((o) => Math.abs(o - x) > gap)) return x;
+      if (others.every((o) => Math.abs(o - x) > gap) && r.doors.every((d) => Math.abs(d.x - x) > doorGap)) return x;
     }
     return Math.round(r.width / 2 + 200);
   };
@@ -334,4 +336,55 @@ export function exitRevealDistance(fear: number): number {
 export function visionRadius(fear: number): number {
   const f = BALANCE.fear;
   return f.visionMax - ((f.visionMax - f.visionMin) * Math.min(fear, f.max)) / f.max;
+}
+
+/** 문으로 들어오면, 지나온 방으로 이어진 문 바로 앞(방 안쪽)에서 시작한다 */
+export function arrivalX(room: Room, fromId: number): number {
+  const door = room.doors.find((d) => d.to === fromId);
+  if (!door) return room.width / 2;
+  const inward = door.x < room.width / 2 ? 1 : -1;
+  return door.x + inward * BALANCE.floor.arriveOffset;
+}
+
+export interface MapNode {
+  id: number;
+  col: number;
+  row: number;
+  /** 가 봤거나(true) 문만 봤거나(false) */
+  visited: boolean;
+}
+
+/**
+ * 미니맵: 지금 던전의 방을 나무 모양으로 펼친다 (입구가 왼쪽, 깊을수록 오른쪽).
+ * 가 본 방과, 가 본 방에 문이 있는 방(아직 모르는 방 = ?)만 보인다. 홀은 맨 왼쪽.
+ * 홀에 있으면 홀과 던전 입구 3개를 보여 준다.
+ */
+export function minimapLayout(map: FloorMap, room: Room): { nodes: MapNode[]; edges: [number, number][] } {
+  const nodes: MapNode[] = [];
+  const edges: [number, number][] = [];
+  const known = (id: number) => map.rooms[id].visited || map.rooms[id].doors.some((d) => map.rooms[d.to].visited);
+  if (room.dungeon === null) {
+    nodes.push({ id: 0, col: 0, row: (map.dungeons.length - 1) / 2, visited: true });
+    map.dungeons.forEach((d, i) => {
+      nodes.push({ id: d.rooms[0], col: 1, row: i, visited: map.rooms[d.rooms[0]].visited });
+      edges.push([0, d.rooms[0]]);
+    });
+    return { nodes, edges };
+  }
+  const dg = map.dungeons[room.dungeon];
+  const entry = dg.rooms[0];
+  let leaf = 0;
+  // 깊이 우선으로 잎에 줄 번호를 주고, 부모는 자식들 가운데에 둔다
+  const place = (id: number, parent: number, depth: number): number => {
+    const kids = map.rooms[id].doors.map((d) => d.to).filter((to) => to !== parent && to !== 0 && known(to));
+    const childRows = map.rooms[id].visited ? kids.map((k) => place(k, id, depth + 1)) : [];
+    const row = childRows.length ? (childRows[0] + childRows[childRows.length - 1]) / 2 : leaf++;
+    nodes.push({ id, col: depth, row, visited: map.rooms[id].visited });
+    if (parent >= 0) edges.push([parent, id]);
+    return row;
+  };
+  const entryRow = place(entry, 0, 1);
+  nodes.push({ id: 0, col: 0, row: entryRow, visited: true });
+  edges.push([0, entry]);
+  return { nodes, edges };
 }

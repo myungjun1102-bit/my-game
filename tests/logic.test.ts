@@ -14,7 +14,7 @@ import {
   startBattle,
   tick,
 } from '../src/logic/combat';
-import { applyWatchtower, exitRevealDistance, generateFloor, stairsOpen, updateCleared, visionRadius } from '../src/logic/floor';
+import { applyWatchtower, arrivalX, minimapLayout, exitRevealDistance, generateFloor, stairsOpen, updateCleared, visionRadius } from '../src/logic/floor';
 import { craft, enhanceCost, recipeById, RECIPES, rollScroll, START_RECIPES } from '../src/logic/items';
 import { bagWeight, battleDrops, MATERIALS, payValue } from '../src/logic/materials';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
@@ -420,5 +420,41 @@ describe('town and save', () => {
     const back = loadSave(storage);
     expect(back.bestiary.rat.kills).toBe(2);
     expect(back.inventory[0].name).toBe('일반 검');
+  });
+});
+
+describe('room arrival and minimap', () => {
+  it('starts in front of the door leading back, inside the room', () => {
+    const map = generateFloor(7, 3, 0);
+    for (const room of map.rooms.filter((r) => r.dungeon !== null)) {
+      for (const d of room.doors) {
+        const x = arrivalX(room, d.to);
+        expect(Math.abs(x - d.x)).toBe(BALANCE.floor.arriveOffset);
+        expect(Math.abs(x - room.width / 2)).toBeLessThan(Math.abs(d.x - room.width / 2) + 1);
+      }
+    }
+  });
+  it('keeps monsters and traps away from doors', () => {
+    for (let seed = 1; seed < 30; seed++) {
+      const map = generateFloor(seed, 4, 0);
+      for (const r of map.rooms.filter((r) => r.dungeon !== null && ['monster', 'elite', 'trap'].includes(r.content))) {
+        const fallback = Math.round(r.width / 2 + 200);
+        if (r.contentX === fallback) continue;
+        for (const d of r.doors) expect(Math.abs(d.x - r.contentX)).toBeGreaterThan(BALANCE.floor.dangerDoorGap);
+      }
+    }
+  });
+  it('minimap shows visited rooms and their unseen neighbours only', () => {
+    const map = generateFloor(11, 2, 0);
+    const dg = map.dungeons[0];
+    const entry = map.rooms[dg.rooms[0]];
+    entry.visited = true;
+    const { nodes } = minimapLayout(map, entry);
+    const ids = nodes.map((n) => n.id).sort((a, b) => a - b);
+    const expected = [0, entry.id, ...entry.doors.map((d) => d.to).filter((t) => t !== 0)].sort((a, b) => a - b);
+    expect(ids).toEqual(expected);
+    expect(nodes.find((n) => n.id === entry.id)!.col).toBe(1);
+    const hall = minimapLayout(map, map.rooms[0]);
+    expect(hall.nodes.length).toBe(1 + map.dungeons.length);
   });
 });

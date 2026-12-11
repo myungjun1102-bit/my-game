@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import { BALANCE } from '../balance';
 import {
   applyWatchtower,
+  arrivalX,
+  minimapLayout,
   clearedCount,
   CONTENT_LABEL,
   dungeonOf,
@@ -40,7 +42,7 @@ type Target =
 
 /**
  * 층 탐색: 입구 홀 + 던전 3개. 지금 있는 방 하나를 옆에서 본 모습으로 보여 준다.
- * 층에 올라오거나 문으로 방에 들어가면 항상 방 가운데에서 시작한다.
+ * 층에 올라오면 가운데, 문으로 들어오면 지나온 문 앞에서 시작한다. 오른쪽 위에 미니맵.
  * A/D 또는 ←→ 이동, W/↑/Space 조사. 몬스터에 닿으면 전투.
  */
 export class FloorScene extends Phaser.Scene {
@@ -68,7 +70,7 @@ export class FloorScene extends Phaser.Scene {
   private ghost: Phaser.GameObjects.Container | null = null;
   private ghostTimer = 0;
 
-  create(data?: { arrived?: 'floor' | 'door' }) {
+  create(data?: { arrived?: 'floor' | 'door'; from?: number }) {
     this.input.keyboard?.removeAllListeners();
     this.run = state.run!;
     this.locked = false;
@@ -87,7 +89,9 @@ export class FloorScene extends Phaser.Scene {
     this.map = r.map;
     this.room = currentRoom(this.map);
     this.room.visited = true;
-    if (data?.arrived) r.playerX = this.room.width / 2; // 항상 방 가운데에서 시작
+    // 층에 막 올라오면 가운데, 문으로 들어오면 지나온 방으로 이어진 문 앞에서 시작
+    if (data?.arrived === 'floor') r.playerX = this.room.width / 2;
+    else if (data?.arrived === 'door') r.playerX = data.from !== undefined ? arrivalX(this.room, data.from) : this.room.width / 2;
     state.meta.bestFloor = Math.max(state.meta.bestFloor, r.floor);
 
     // 던전 클리어 (끝 방을 처리하고 돌아왔을 때) → 공포 +1
@@ -124,6 +128,7 @@ export class FloorScene extends Phaser.Scene {
         ? '입구 홀 · 보스가 계단을 막고 있다'
         : `입구 홀 · 던전 클리어 ${clearedCount(this.map)} / ${BALANCE.floor.dungeonsToClear}`;
     text(this, W - 14, 64, where, 13, COLORS.dim, 1).setOrigin(1, 0).setScrollFactor(0).setDepth(101);
+    this.drawMinimap();
     text(this, W / 2, H - 52, 'A D / ← → 이동 · W / ↑ / Space 조사 · 몬스터에 닿으면 전투', 13, COLORS.dim, 0.5).setScrollFactor(0).setDepth(101).setStroke('#000', 3);
 
     const banner =
@@ -258,6 +263,48 @@ export class FloorScene extends Phaser.Scene {
     }
   }
 
+  /** 오른쪽 위 미니맵: 가 본 방(채움), 문만 본 방(?), 지금 방(금색). 공포가 높으면 흐려진다 */
+  private drawMinimap() {
+    const mm = BALANCE.minimap;
+    const fear = this.run.fear;
+    const { nodes, edges } = minimapLayout(this.map, this.room);
+    const shown = nodes.filter((n) => n.visited || fear < mm.hideUnknownAt);
+    const ids = new Set(shown.map((n) => n.id));
+    const cols = Math.max(...shown.map((n) => n.col)) + 1;
+    const rows = Math.max(...shown.map((n) => n.row)) + 1;
+    const cw = Math.min(30, 190 / Math.max(1, cols));
+    const rh = Math.min(24, 96 / Math.max(1, rows));
+    const bw = cols * cw + 16;
+    const bh = rows * rh + 16;
+    const x0 = W - 14 - bw;
+    const y0 = 84;
+    const c = this.add.container(0, 0).setScrollFactor(0).setDepth(101);
+    c.add(this.add.rectangle(x0, y0, bw, bh, 0x0d0c12, 0.75).setOrigin(0).setStrokeStyle(1, 0x3a3448));
+    const pos = (n: { col: number; row: number }) => ({ x: x0 + 8 + n.col * cw + cw / 2, y: y0 + 8 + n.row * rh + rh / 2 });
+    const byId = new Map(shown.map((n) => [n.id, n]));
+    const g = this.add.graphics().lineStyle(2, 0x5a5468);
+    for (const [a, b] of edges) {
+      if (!ids.has(a) || !ids.has(b)) continue;
+      const p = pos(byId.get(a)!);
+      const q = pos(byId.get(b)!);
+      g.lineBetween(p.x, p.y, q.x, q.y);
+    }
+    c.add(g);
+    const s = Math.min(cw, rh) - 8;
+    for (const n of shown) {
+      const p = pos(n);
+      const rm = this.map.rooms[n.id];
+      const here = n.id === this.room.id;
+      const dg = dungeonOf(this.map, rm);
+      const cleared = this.room.dungeon === null && n.id !== 0 && dg?.cleared;
+      const fill = here ? 0xe8c060 : !n.visited ? 0x1c1924 : n.id === 0 ? 0x6a6a7a : cleared ? 0x4c8a5a : 0x7a6a9a;
+      c.add(this.add.rectangle(p.x, p.y, s, s, fill).setStrokeStyle(1, here ? 0xffffff : 0x8a8098));
+      if (!n.visited) c.add(text(this, p.x, p.y, '?', 11, COLORS.dim).setOrigin(0.5));
+      else if (n.id === 0 && !here) c.add(text(this, p.x, p.y, '홀', 10, '#fff').setOrigin(0.5));
+    }
+    c.setAlpha(Math.max(mm.minAlpha, 1 - Math.max(0, fear - mm.fadeFrom) * mm.fadePerFear));
+  }
+
   private drawExit(x: number, label: string) {
     const add = this.add_.bind(this);
     add(this.add.rectangle(x, 230, 64, 80, 0x6a8fb8).setStrokeStyle(4, 0x8a7a5a));
@@ -372,8 +419,9 @@ export class FloorScene extends Phaser.Scene {
       const to = this.map.rooms[t.door.to];
       const d = dungeonOf(this.map, to);
       if (to.dungeon !== null && to.content === 'locked' && !to.done && !d?.hasKey && this.room.dungeon !== null) return;
+      const from = this.map.current;
       this.map.current = t.door.to;
-      this.go('Floor', { arrived: 'door' });
+      this.go('Floor', { arrived: 'door', from });
     } else if (t.kind === 'content') {
       this.go('Room', { mode: 'content' });
     } else if (t.kind === 'exit') {

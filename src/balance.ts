@@ -39,6 +39,10 @@ export const BALANCE = {
     /** 층마다 숨은 탈출구 0~2개 */
     exitChances: [0.35, 0.45, 0.2],
     /** 탈출구가 이 층 수 동안 없었으면 다음 층에 꼭 하나 */
+    /** 문으로 들어오면 문에서 이만큼 안쪽에서 시작 */
+    arriveOffset: 50,
+    /** 몬스터·함정은 문에서 이만큼 떨어뜨린다 (들어오자마자 부딪히지 않게) */
+    dangerDoorGap: 200,
     exitGuaranteeEvery: 2,
     /** 탈출구는 이 거리(px)까지 다가가야 보인다 */
     exitRevealDistance: 130,
@@ -124,6 +128,8 @@ export const BALANCE = {
   },
 
   /** 공포 (0~10) */
+  /** 구석 미니맵: 공포가 fadeFrom부터 흐려지고, hideUnknownAt부터 안 가 본 방(?)이 사라진다 */
+  minimap: { fadeFrom: 4, fadePerFear: 0.1, minAlpha: 0.3, hideUnknownAt: 8 },
   fear: {
     max: 10,
     perStairs: 1,
