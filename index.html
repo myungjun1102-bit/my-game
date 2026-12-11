@@ -2,13 +2,14 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Last Canopy (prototype)</title>
-    <meta name="claude:search" content="A playable prototype of a tower-climbing roguelite drawn with plain rectangles. Pick rooms floor by floor, watch auto battles, choose gear, then decide on a balcony whether to keep climbing or jump with a parachute and dodge obstacles on the way down." />
+    <meta name="claude:search" content="A playable prototype of a tower-climbing roguelite drawn with plain rectangles. Walk each floor, fight with a timing parry, carry monster materials home to craft gear, and decide when to jump from a hidden window with a parachute. On phones, on-screen left, right and action buttons let you play without a keyboard." />
     <style>
       html, body { margin: 0; height: 100%; background: #0b0b10; }
       body { display: flex; align-items: center; justify-content: center; }
     </style>
+    <script src="./touch-controls.js" defer></script>
   </head>
   <body>
     <div id="game"></div>
