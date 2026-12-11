@@ -4,8 +4,10 @@ import {
   Battle,
   BattleCtx,
   BattleLog,
-  canUseSkill,
-  chooseAction,
+  knownWeakPart,
+  nextAction,
+  partOdds,
+  queueAction,
   INTENT_LABEL,
   intentDamage,
   knowsWeakness,
@@ -59,7 +61,6 @@ import { drawRunHud } from '../hud';
 import { saveMeta, state } from '../state';
 import { Bar, button, COLORS, floatText, NUM_KEYS, text, W } from '../ui';
 
-const PART_KEYS = ['Q', 'W', 'E', 'R'];
 const CX = W / 2;
 const P_X = 230;
 const E_X = 560;
@@ -75,7 +76,6 @@ interface Fight {
   battle: Battle;
   ctx: BattleCtx;
   skills: string[];
-  target: string;
   pRect: Phaser.GameObjects.Rectangle;
   eRect: Phaser.GameObjects.Rectangle;
   pBar: Bar;
@@ -236,13 +236,11 @@ export class RoomScene extends Phaser.Scene {
     const logText = this.ui(text(this, CX, 374, '', 13, COLORS.dim, 0.5).setWordWrapWidth(900).setAlign('center'));
     this.ui(text(this, E_X, 74, `${battle.e.name}${battle.e.smart ? ' · 영리함' : ''}`, 19, COLORS.text, 0.5));
     const menu = this.ui(this.add.container());
-    const first = monster.parts.find((p) => !(p.id in ctx.known)) ?? monster.parts[0];
     this.fight = {
       kind,
       battle,
       ctx,
       skills,
-      target: first.id,
       pRect,
       eRect,
       pBar,
@@ -337,6 +335,11 @@ export class RoomScene extends Phaser.Scene {
     const me = lg.actor === 'player';
     const actor = me ? f.pRect : f.eRect;
     const target = me ? f.eRect : f.pRect;
+    if (lg.kind === 'swing') {
+      // 내 공격이 나가기 시작 (이 사이에 적이 덤비면 [Space]로 취소하고 패링)
+      this.tweens.add({ targets: f.pRect, x: P_X - 14, duration: BALANCE.combat.actionTime * 700, yoyo: true });
+      return;
+    }
     if (lg.kind === 'windup') {
       // 공격 시작: 눈이 번뜩인다
       const glint = this.ui(this.add.star(f.eRect.x - f.eRect.width * 0.2, f.eRect.y - f.eRect.height * 0.3, 4, 3, 10, 0xffffff));
@@ -383,7 +386,7 @@ export class RoomScene extends Phaser.Scene {
       g.lineStyle(1, 0x555555).strokeRect(x, y, 120, 10);
       g.fillStyle(color).fillRect(x + 1, y + 1, 118 * Phaser.Math.Clamp(v / 100, 0, 1), 8);
     };
-    gauge(P_X - 60, 312, b.pGauge, b.choosing ? 0xffd966 : 0x6fa8dc);
+    gauge(P_X - 60, 312, b.pGauge, b.pending ? 0xffd966 : 0x6fa8dc);
     // 적 게이지는 보이지 않는다. 공격은 몬스터의 준비 모션을 보고 읽는다
     this.poseEnemy();
 
@@ -468,10 +471,11 @@ export class RoomScene extends Phaser.Scene {
   private menuKey(): string {
     const f = this.fight!;
     const b = f.battle;
-    return `${b.choosing}|${f.sub}|${f.target}|${b.revealed}|${f.ending}|${!!b.pending}`;
+    const r = this.run;
+    return JSON.stringify([f.sub, b.queued, b.revealed, f.ending, b.cooldowns, b.usesLeft, r.materials, r.consumables, r.fear >= BALANCE.fear.forgetPartsAt, Object.keys(b.seen).length]);
   }
 
-  /** 부위 버튼 + 행동 메뉴 (게이지가 찼을 때만) */
+  /** 부위 정보 + 행동 예약 메뉴 (시간은 멈추지 않는다) */
   private renderMenu() {
     const f = this.fight!;
     const b = f.battle;
@@ -482,70 +486,74 @@ export class RoomScene extends Phaser.Scene {
     const add = <T extends Phaser.GameObjects.GameObject>(o: T) => (f.menu.add(o), o);
     if (f.ending) return;
 
-    // 부위: 평소엔 '?'. 도감 보기를 쓰면 기록된 반응이 보인다 (공포로 지워진 기록도)
+    // 부위: 평소엔 '?'. 도감 보기를 쓰면 기록된 반응이 보인다. 자동 공격이 어디를 노릴지 확률로 보여 준다
     const known = { ...f.ctx.known, ...b.seen };
     const forgotten = partsForgotten(r.fear, knowsWeakness(f.ctx.known, m));
-    add(text(this, 830, 110, '노릴 부위 (Q W E R)', 13, COLORS.dim, 0.5));
+    const odds = partOdds(b, f.ctx);
+    add(text(this, 830, 110, '자동 공격이 노리는 곳', 13, COLORS.dim, 0.5));
     m.parts.forEach((p, i) => {
       const shown = b.revealed ? known[p.id] : undefined;
-      const label = `${p.name}  ${shown ? REACTION_LABEL[shown] : '?'}`;
-      add(
-        button(this, 830, 145 + i * 44, 190, 38, label, () => {
-          f.target = p.id;
-          this.renderMenu();
-        }, { key: PART_KEYS[i], size: 14, selected: f.target === p.id, color: shown === 'weak' ? 0x4a2a1a : undefined }),
-      );
+      const y = 140 + i * 34;
+      add(this.add.rectangle(830, y, 190, 30, shown === 'weak' ? 0x4a2a1a : COLORS.panel).setStrokeStyle(1, COLORS.panelLine));
+      add(text(this, 745, y, `${p.name}  ${shown ? REACTION_LABEL[shown] : '?'}`, 13, COLORS.text, 0).setOrigin(0, 0.5));
+      add(text(this, 915, y, `${Math.round(odds[p.id] * 100)}%`, 13, odds[p.id] > 0.5 ? '#ffd966' : COLORS.dim, 1).setOrigin(1, 0.5));
     });
-    const note = b.revealed
-      ? '도감을 펼쳐 두었다'
-      : forgotten
-        ? '공포로 머리가 하얘졌다\n(도감 보기로 떠올릴 수 있다)'
-        : '약점은 도감 보기로 확인';
-    add(text(this, 830, 145 + m.parts.length * 44, note, 11, forgotten && !b.revealed ? '#c08ae0' : COLORS.dim, 0.5).setAlign('center'));
-    if (b.e.smart) add(text(this, 830, 172 + m.parts.length * 44, '영리한 적: 같은 부위 연타는 막는다', 11, '#ff9f43', 0.5));
+    const weak = knownWeakPart(b, f.ctx);
+    const note = forgotten && !b.revealed
+      ? '공포로 머리가 하얘졌다\n(도감 보기로 떠올릴 수 있다)'
+      : b.revealed
+        ? weak ? '도감을 펼쳤다: 약점을 더 잘 노린다' : '도감을 펼쳤다 (약점 기록 없음)'
+        : weak ? '도감에 약점이 있다: 약점을 노린다' : '약점을 모른다: 아무 데나 친다';
+    add(text(this, 830, 140 + m.parts.length * 34, note, 11, forgotten && !b.revealed ? '#c08ae0' : COLORS.dim, 0.5).setAlign('center'));
+    if (b.e.smart) add(text(this, 830, 166 + m.parts.length * 34, `영리한 적: 같은 부위 ${BALANCE.combat.enemyParryStreak}연타는 막는다`, 11, '#ff9f43', 0.5));
 
-    if (!b.choosing) {
-      const hint = b.pending ? '공격 중… 적 공격이 오면 [Space]로 취소하고 패링' : '게이지가 차면 행동을 고른다';
-      add(text(this, CX, 448, `${hint}\n[Space] 패링: 몬스터가 덤벼드는 순간 (너무 일찍 누르면 빈틈)`, 14, COLORS.text, 0.5).setAlign('center'));
-      return;
-    }
-    add(text(this, CX, 414, '행동을 고르는 동안 시간이 멈춘다', 12, '#ffd966', 0.5));
+    // 예약 상태
+    const qa = nextAction(b);
+    const qLabel = (a: PlayerAction) =>
+      a.type === 'skill' ? SKILLS[a.skill].name : a.type === 'look' ? '도감 보기' : a.type === 'throw' ? `${MATERIALS[a.mat].name} 던지기` : CONSUMABLE_LABEL[a.id];
+    add(
+      text(this, CX, 416, b.queued ? `예약: ${qLabel(b.queued)} (다음 게이지 때)` : `게이지가 차면 자동 공격: ${qLabel(qa)}  ·  [Space] 패링`, 13, b.queued ? '#ffd966' : COLORS.dim, 0.5),
+    );
     if (f.sub === 'throw') return this.renderThrow(add);
     if (f.sub === 'item') return this.renderItems(add);
 
-    type Opt = { label: string; key: string; act: () => void; enabled?: boolean; color?: number };
+    const isQ = (a: PlayerAction) => JSON.stringify(b.queued) === JSON.stringify(a);
+    type Opt = { label: string; key: string; act: () => void; enabled?: boolean; color?: number; selected?: boolean };
     const opts: Opt[] = f.skills.map((id, i) => {
       const sk = SKILLS[id];
       const cd = b.cooldowns[id] ?? 0;
       const uses = id in b.usesLeft ? ` (${b.usesLeft[id]}회)` : '';
+      const a: PlayerAction = { type: 'skill', skill: id };
       return {
         label: `${sk.name}${uses}\n${cd > 0 ? `${cd}번 뒤 사용` : sk.desc}`,
         key: NUM_KEYS[i],
-        enabled: canUseSkill(b, id),
-        act: () => this.act({ type: 'skill', skill: id, part: f.target }),
+        enabled: id in b.usesLeft ? b.usesLeft[id] > 0 : true,
+        selected: isQ(a),
+        act: () => this.reserve(a),
       };
     });
-    opts.push({ label: '도감 보기\n부위 반응 확인', key: 'B', enabled: !b.revealed, color: 0x2a3a4a, act: () => this.act({ type: 'look' }) });
+    opts.push({ label: '도감 보기\n부위 반응 확인', key: 'B', enabled: !b.revealed, color: 0x2a3a4a, selected: isQ({ type: 'look' }), act: () => this.reserve({ type: 'look' }) });
     const hasMats = MAT_IDS.some((id) => (r.materials[id] ?? 0) > 0);
-    opts.push({ label: '재료 던지기\n가벼워짐·큰 피해', key: 'T', enabled: hasMats, color: 0x3a2f1f, act: () => ((f.sub = 'throw'), this.renderMenu()) });
+    opts.push({ label: '재료 던지기\n가벼워짐·큰 피해', key: 'T', enabled: hasMats, color: 0x3a2f1f, selected: b.queued?.type === 'throw', act: () => ((f.sub = 'throw'), this.renderMenu()) });
     const hasItems = r.consumables.potion + r.consumables.tonic > 0;
-    opts.push({ label: '소모품', key: 'C', enabled: hasItems, color: 0x2a3a2a, act: () => ((f.sub = 'item'), this.renderMenu()) });
+    opts.push({ label: '소모품', key: 'C', enabled: hasItems, color: 0x2a3a2a, selected: b.queued?.type === 'item', act: () => ((f.sub = 'item'), this.renderMenu()) });
     this.menuRow(add, opts);
   }
 
   private menuRow(
     add: <T extends Phaser.GameObjects.GameObject>(o: T) => T,
-    opts: { label: string; key: string; act: () => void; enabled?: boolean; color?: number }[],
+    opts: { label: string; key: string; act: () => void; enabled?: boolean; color?: number; selected?: boolean }[],
   ) {
     const n = opts.length;
     const bw = Math.min(170, (W - 40) / n - 8);
     opts.forEach((o, i) =>
       add(
-        button(this, CX + (i - (n - 1) / 2) * (bw + 8), 454, bw, 56, o.label, o.act, {
+        button(this, CX + (i - (n - 1) / 2) * (bw + 8), 456, bw, 54, o.label, o.act, {
           key: o.key,
           size: 12,
           enabled: o.enabled ?? true,
           color: o.color,
+          selected: o.selected,
         }),
       ),
     );
@@ -561,9 +569,9 @@ export class RoomScene extends Phaser.Scene {
       label: `${MATERIALS[id].name} ×${r.materials[id]}\n피해 ${throwDamage(id, r.floor)} · -${MATERIALS[id].weight}kg`,
       key: NUM_KEYS[i],
       color: 0x3a2f1f,
-      act: () => this.act({ type: 'throw', mat: id }),
+      act: () => this.reserve({ type: 'throw', mat: id }),
     }));
-    opts.push({ label: '취소', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) });
+    opts.push({ label: '닫기', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) });
     this.menuRow(add, opts);
   }
 
@@ -571,19 +579,19 @@ export class RoomScene extends Phaser.Scene {
     const f = this.fight!;
     const r = this.run;
     this.menuRow(add, [
-      { label: `${CONSUMABLE_LABEL.potion} ×${r.consumables.potion}\n체력 ${Math.round(BALANCE.shop.potion.heal * 100)}% 회복`, key: 'ONE', enabled: r.consumables.potion > 0, act: () => this.act({ type: 'item', id: 'potion' }) },
-      { label: `${CONSUMABLE_LABEL.tonic} ×${r.consumables.tonic}\n공포 -${BALANCE.shop.tonic.fear}`, key: 'TWO', enabled: r.consumables.tonic > 0, act: () => this.act({ type: 'item', id: 'tonic' }) },
-      { label: '취소', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) },
+      { label: `${CONSUMABLE_LABEL.potion} ×${r.consumables.potion}\n체력 ${Math.round(BALANCE.shop.potion.heal * 100)}% 회복`, key: 'ONE', enabled: r.consumables.potion > 0, act: () => this.reserve({ type: 'item', id: 'potion' }) },
+      { label: `${CONSUMABLE_LABEL.tonic} ×${r.consumables.tonic}\n공포 -${BALANCE.shop.tonic.fear}`, key: 'TWO', enabled: r.consumables.tonic > 0, act: () => this.reserve({ type: 'item', id: 'tonic' }) },
+      { label: '닫기', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) },
     ]);
   }
 
-  private act(action: PlayerAction) {
+  /** 다음 게이지 때 나갈 행동을 예약 (같은 것을 다시 누르면 취소) */
+  private reserve(action: PlayerAction) {
     const f = this.fight;
     if (!f || f.ending) return;
-    if (chooseAction(f.battle, action)) {
-      f.sub = null;
-      this.renderMenu();
-    }
+    queueAction(f.battle, action);
+    f.sub = null;
+    this.renderMenu();
   }
 
   private onWin(f: Fight) {

@@ -7,8 +7,9 @@ import { Rng } from './rng';
 /**
  * 게이지 전투 (GAME_PLAN 5-3, 2026-12-11): 용사 혼자 vs 적 1마리.
  * - 용사와 적 모두 게이지가 차면 행동한다. 게이지 속도 = 속도 (무게 5kg마다 -10%).
- * - 내 게이지가 차서 행동을 고르는 동안에는 모든 게이지가 멈춘다.
- * - 행동: 부위 공격(장비 기술) / 도감 보기 / 재료 던지기 / 소모품.
+ * - 용사도 자동 공격 (2026-12-11 사용자 변경). 단축키로 행동을 예약하면 다음 게이지 때 그게 나간다.
+ *   예약할 수 있는 것: 기술 / 도감 보기 / 재료 던지기 / 소모품. 시간은 멈추지 않는다.
+ * - 때리는 부위는 무작위: 약점을 모르면 균등, 도감에 약점이 있으면 약점 60%, 도감 보기를 쓰면 80%.
  * - 적 공격은 준비 모션(몬스터마다 다른 모션·속도) 뒤에 들어온다. 화면에 타이밍 표시는 없다. 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소.
  *   너무 일찍 누르면 빈틈(피해 증가). 내 공격이 나가는 중에 누르면 공격을 취소하고 패링
  *   (취소한 공격은 사라지고, 패링에 성공하면 게이지 절반을 돌려받는다).
@@ -36,7 +37,7 @@ export interface Enemy extends Stats {
 }
 
 export type PlayerAction =
-  | { type: 'skill'; skill: string; part?: string }
+  | { type: 'skill'; skill: string }
   | { type: 'look' }
   | { type: 'throw'; mat: MatId }
   | { type: 'item'; id: 'potion' | 'tonic' };
@@ -62,8 +63,10 @@ export interface Battle {
   /** 다음 적 공격 (머리 위에 보이는 의도) */
   intent: IntentKind;
   intentHidden: boolean;
-  /** 행동 고르는 중이면 true: 모든 게이지가 멈춤 */
-  choosing: boolean;
+  /** 예약한 행동 (다음 게이지 때 나감). 없으면 기본 공격 */
+  queued: PlayerAction | null;
+  /** 기본 공격에 쓰는 기술 (무기 기술 순서대로, 쿨다운이면 다음 것) */
+  autoSkills: string[];
   pending: { action: PlayerAction; t: number } | null;
   attack: EnemyAttack | null;
   parryLock: number;
@@ -75,6 +78,8 @@ export interface Battle {
   /** 이번 전투에서 때려 본 부위 */
   seen: Record<string, Reaction>;
   lastPart: string | null;
+  /** 같은 부위를 연달아 맞힌 횟수 */
+  sameStreak: number;
   /** 적을 쓰러뜨린 부위 (재료가 달라짐) */
   killPart: string | null;
   over: null | 'win' | 'lose';
@@ -87,7 +92,7 @@ export interface BattleLog {
   damage?: number;
   part?: string;
   reaction?: Reaction;
-  kind?: 'parry' | 'early' | 'enemyParry' | 'windup' | 'whiff' | 'cancel';
+  kind?: 'parry' | 'early' | 'enemyParry' | 'windup' | 'whiff' | 'cancel' | 'swing';
 }
 
 export interface StepResult {
@@ -142,7 +147,8 @@ export function startBattle(
     pRate: ps.speed * BALANCE.combat.gaugePerSpeed * ctx.gaugeMult,
     intent: 'attack',
     intentHidden: false,
-    choosing: false,
+    queued: null,
+    autoSkills: skills.filter((s) => SKILLS[s].kind === 'hit'),
     pending: null,
     attack: null,
     parryLock: 0,
@@ -152,6 +158,7 @@ export function startBattle(
     revealed: false,
     seen: {},
     lastPart: null,
+    sameStreak: 0,
     killPart: null,
     over: null,
     time: 0,
@@ -249,13 +256,53 @@ function damagePlayer(b: Battle, d: number) {
   if (b.p.hp <= 0) b.over = 'lose';
 }
 
-/** 행동 고르기 → 행동이 나가기 시작한다 (actionTime 뒤에 맞음). 고른 뒤 게이지가 다시 흐른다 */
-export function chooseAction(b: Battle, action: PlayerAction): boolean {
-  if (!b.choosing || b.over) return false;
-  if (action.type === 'skill' && !canUseSkill(b, action.skill)) return false;
-  b.choosing = false;
-  b.pending = { action, t: action.type === 'look' ? 0.15 : BALANCE.combat.actionTime };
-  return true;
+/** 행동 예약 (같은 것을 다시 누르면 취소). 시간은 멈추지 않는다 */
+export function queueAction(b: Battle, action: PlayerAction | null): void {
+  if (b.over) return;
+  const same = action && b.queued && JSON.stringify(action) === JSON.stringify(b.queued);
+  b.queued = same ? null : action;
+}
+
+/** 다음에 나갈 행동: 예약(쓸 수 있으면) → 기본 공격 */
+export function nextAction(b: Battle): PlayerAction {
+  const q = b.queued;
+  if (q && (q.type !== 'skill' || canUseSkill(b, q.skill))) return q;
+  const auto = b.autoSkills.find((s) => canUseSkill(b, s)) ?? 'punch';
+  return { type: 'skill', skill: auto };
+}
+
+/** 지금 아는 약점 (도감 기록 + 이번 전투에서 맞힌 것). 공포로 지워졌으면 도감 보기 전엔 모름 */
+export function knownWeakPart(b: Battle, ctx: BattleCtx): string | null {
+  const m = b.e.monster;
+  const rec = { ...ctx.known, ...b.seen };
+  const weak = m.parts.find((p) => p.reaction === 'weak' && rec[p.id] === 'weak');
+  if (!weak) return null;
+  if (!b.revealed && partsForgotten(ctx.fear, knowsWeakness(ctx.known, m))) return null;
+  return weak.id;
+}
+
+/** 자동 공격이 노리는 부위 확률 */
+export function partOdds(b: Battle, ctx: BattleCtx): Record<string, number> {
+  const parts = b.e.monster.parts;
+  const weak = knownWeakPart(b, ctx);
+  const out: Record<string, number> = {};
+  if (!weak) {
+    for (const p of parts) out[p.id] = 1 / parts.length;
+    return out;
+  }
+  const w = b.revealed ? BALANCE.combat.weakOddsRevealed : BALANCE.combat.weakOddsKnown;
+  for (const p of parts) out[p.id] = p.id === weak ? w : (1 - w) / (parts.length - 1);
+  return out;
+}
+
+function pickPart(b: Battle, ctx: BattleCtx): Part {
+  const odds = partOdds(b, ctx);
+  let r = ctx.rng();
+  for (const p of b.e.monster.parts) {
+    r -= odds[p.id];
+    if (r < 0) return p;
+  }
+  return b.e.monster.parts[b.e.monster.parts.length - 1];
 }
 
 function resolvePlayer(b: Battle, action: PlayerAction, ctx: BattleCtx, res: StepResult) {
@@ -311,16 +358,19 @@ function resolvePlayer(b: Battle, action: PlayerAction, ctx: BattleCtx, res: Ste
 
   // 부위 공격 (hit, stun)
   const parts = b.e.monster.parts;
-  const target: Part = parts.find((p) => p.id === action.part) ?? parts[0];
-  if (b.e.smart && b.lastPart === target.id) {
+  const target: Part = parts.length ? pickPart(b, ctx) : parts[0];
+  const streak = b.lastPart === target.id ? b.sameStreak + 1 : 1;
+  if (b.e.smart && streak >= BALANCE.combat.enemyParryStreak) {
     // 지능 높은 적: 같은 부위 연타를 읽고 막는다
     const d = Math.max(1, Math.round(b.e.atk * c.enemyParryCounter - b.p.def));
     b.lastPart = null;
+    b.sameStreak = 0;
     logs.push({ actor: 'enemy', text: `${target.name}을(를) 또 노리자 막고 반격했다!`, damage: d, kind: 'enemyParry' });
     damagePlayer(b, d);
     return;
   }
   b.lastPart = target.id;
+  b.sameStreak = streak;
   let weakHit = false;
   for (let i = 0; i < (sk.hits ?? 1) && !b.over; i++) {
     const mult = c.reactionMult[target.reaction];
@@ -381,7 +431,7 @@ function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResu
 /** 시간을 dt초 흘린다. 행동을 고르는 중이면 아무것도 안 한다 */
 export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   const res = emptyResult();
-  if (b.over || b.choosing) return res;
+  if (b.over) return res;
   b.time += dt;
   b.parryLock = Math.max(0, b.parryLock - dt);
 
@@ -397,6 +447,13 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
     }
   } else {
     b.pGauge = Math.min(100, b.pGauge + b.pRate * dt);
+    if (b.pGauge >= 100) {
+      // 게이지가 차면 자동으로 공격 (예약한 행동이 있으면 그것)
+      const action = nextAction(b);
+      if (b.queued === action) b.queued = null;
+      b.pending = { action, t: action.type === 'look' ? 0.15 : BALANCE.combat.actionTime };
+      if (action.type === 'skill' && SKILLS[action.skill].kind === 'hit') res.logs.push({ actor: 'player', text: '', kind: 'swing' });
+    }
   }
 
   // 적 행동
@@ -421,8 +478,6 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
     }
   }
 
-  // 내 게이지가 찼고, 적 공격이 오는 중이 아니면 → 행동 고르기 (모든 게이지 멈춤)
-  if (!b.pending && !b.attack && b.pGauge >= 100) b.choosing = true;
   return res;
 }
 
@@ -430,7 +485,7 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
 export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   const c = BALANCE.combat;
   const res = emptyResult();
-  if (b.over || b.choosing || b.parryLock > 0) return res;
+  if (b.over || b.parryLock > 0) return res;
   if (!b.attack) {
     b.parryLock = c.whiffLock;
     res.logs.push({ actor: 'player', text: '헛손질', kind: 'whiff' });
@@ -461,20 +516,12 @@ export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
 }
 
 /**
- * 간단한 AI로 끝까지 돌린다 (밸런스 시뮬레이션용).
- * 약점을 알고 있다고 치고, 지능 높은 적이면 약점과 다른 부위를 번갈아 친다.
+ * 끝까지 돌린다 (밸런스 시뮬레이션용). 자동 공격 그대로, 예약 없음.
  * parryRate: 적 공격을 패링에 성공하는 비율 (0이면 패링 안 함)
  */
-export function autoBattle(b: Battle, skills: string[], ctx: BattleCtx, parryRate = 0): Battle {
-  const weak = b.e.monster.parts.find((p) => p.reaction === 'weak')!;
-  const other = b.e.monster.parts.find((p) => p.reaction === 'normal') ?? weak;
+export function autoBattle(b: Battle, _skills: string[], ctx: BattleCtx, parryRate = 0): Battle {
   let willParry = false;
   while (!b.over && b.time < 600) {
-    if (b.choosing) {
-      const sk = skills.find((s) => SKILLS[s].kind === 'hit' && canUseSkill(b, s)) ?? skills.find((s) => canUseSkill(b, s)) ?? 'punch';
-      const part = b.e.smart && b.lastPart === weak.id ? other.id : weak.id;
-      chooseAction(b, { type: 'skill', skill: sk, part });
-    }
     const had = !!b.attack;
     tick(b, 0.05, ctx);
     if (!had && b.attack) willParry = ctx.rng() < parryRate;

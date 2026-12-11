@@ -52,7 +52,7 @@ export const BALANCE = {
   },
 
   /**
-   * 게이지 전투 (2026-12-11 기획): 게이지가 차면 행동. 행동을 고르는 동안은 모든 게이지가 멈춘다.
+   * 게이지 전투 (2026-12-11 기획): 게이지가 차면 자동 공격 (예약한 행동이 있으면 그것).
    * 손맛은 타이밍 패링.
    */
   combat: {
@@ -80,8 +80,12 @@ export const BALANCE = {
     parryCounter: 0.5,
     parryEnemyGauge: 40,
     parryRefund: 50,
-    /** 지능 높은 적: 같은 부위를 연달아 노리면 막고 반격 (공격력 배율) */
+    /** 지능 높은 적: 같은 부위를 이만큼 연달아 노리면 막고 반격 (공격력 배율) */
+    enemyParryStreak: 3,
     enemyParryCounter: 0.6,
+    /** 자동 공격 부위: 도감에 약점이 있으면 약점 확률, 도감 보기를 쓰면 */
+    weakOddsKnown: 0.6,
+    weakOddsRevealed: 0.8,
     /** 눈을 맞으면 적이 이 확률로 빗나감 (적 공격 횟수) */
     blindMiss: 0.35,
     blindTurns: 2,

@@ -4,7 +4,9 @@ import {
   autoBattle,
   BattleCtx,
   canUseSkill,
-  chooseAction,
+  nextAction,
+  partOdds,
+  queueAction,
   intentHideChance,
   parryWindow,
   partsForgotten,
@@ -77,30 +79,37 @@ describe('gauge battle', () => {
     for (let i = 0; i < 2000 && !cond(); i++) tick(b, 0.02, c);
   };
 
-  it('gauges stop while choosing; the action lands after a short delay', () => {
+  it('the hero attacks automatically when the gauge fills; a reservation goes out instead', () => {
     const c = ctx();
-    const b = startBattle(ps, 100, soldier, 1, false, ['slash'], c);
-    runUntil(b, c, () => b.choosing);
-    expect(b.choosing).toBe(true);
-    const eg = b.eGauge;
-    tick(b, 1, c);
-    expect(b.eGauge).toBe(eg);
+    const b = startBattle(ps, 100, soldier, 1, false, ['slash', 'thrust'], c);
+    expect(nextAction(b)).toEqual({ type: 'skill', skill: 'slash' });
+    queueAction(b, { type: 'skill', skill: 'thrust' });
+    runUntil(b, c, () => !!b.pending);
+    expect(b.pending!.action).toEqual({ type: 'skill', skill: 'thrust' });
+    expect(b.queued).toBeNull();
     const hp0 = b.e.hp;
-    expect(chooseAction(b, { type: 'skill', skill: 'punch', part: 'arm' })).toBe(true);
     runUntil(b, c, () => b.e.hp < hp0);
-    expect(hp0 - b.e.hp).toBe(Math.round(10 * 0.6 * 2));
+    expect(b.e.hp).toBeLessThan(hp0);
+    queueAction(b, { type: 'look' });
+    queueAction(b, { type: 'look' });
+    expect(b.queued).toBeNull();
   });
 
+  it('auto attack aims: even when unknown, 60% weak when recorded, 80% after looking', () => {
+    const b = startBattle(ps, 100, rat, 1, false, [], ctx());
+    expect(partOdds(b, ctx()).head).toBeCloseTo(1 / 3);
+    expect(partOdds(b, ctx({ known: { head: 'weak' } })).head).toBeCloseTo(0.6);
+    b.revealed = true;
+    expect(partOdds(b, ctx({ known: { head: 'weak' } })).head).toBeCloseTo(0.8);
+  });
   it('weak hit is recorded and lowers fear', () => {
-    const c = ctx();
+    const c = ctx({ rng: () => 0 });
     const b = startBattle(ps, 100, rat, 1, false, [], c);
-    b.choosing = true;
-    chooseAction(b, { type: 'skill', skill: 'punch', part: 'head' });
-    const res = tick(b, 1, c);
+    b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0 };
+    const res = tick(b, 0.01, c);
     expect(res.discovered).toEqual([{ part: 'head', reaction: 'weak' }]);
     expect(res.fearDelta).toBe(-BALANCE.fear.weakHitReduce);
   });
-
   it('parry in the window: no damage, counter, enemy gauge pushed back', () => {
     const c = ctx();
     const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
@@ -134,48 +143,45 @@ describe('gauge battle', () => {
     const b = startBattle(ps, 100, rat, 1, false, [], c);
     b.intent = 'attack';
     b.attack = { intent: 'attack', hidden: false, t: 0.05, total: 1, early: false };
-    b.pending = { action: { type: 'skill', skill: 'punch', part: 'body' }, t: 0.3 };
+    b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0.3 };
     b.pGauge = 100;
     pressParry(b, c);
     expect(b.pending).toBeNull();
     expect(b.pGauge).toBe(BALANCE.combat.parryRefund);
   });
 
-  it('smart enemies parry the same part twice in a row', () => {
-    const c = ctx();
+  it('smart enemies parry the same part hit three times in a row', () => {
+    const c = ctx({ rng: () => 0 });
     const b = startBattle(ps, 100, doctor, 1, false, [], c);
-    b.choosing = true;
-    chooseAction(b, { type: 'skill', skill: 'punch', part: 'body' });
-    tick(b, 1, c);
+    const hit = () => {
+      b.attack = null;
+      b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0 };
+      return tick(b, 0.01, c);
+    };
+    hit();
+    hit();
     const hp = b.e.hp;
-    b.attack = null;
-    b.choosing = true;
-    chooseAction(b, { type: 'skill', skill: 'punch', part: 'body' });
-    const res = tick(b, 1, c);
+    const res = hit();
     expect(b.e.hp).toBe(hp);
     expect(res.logs.some((l) => l.kind === 'enemyParry')).toBe(true);
   });
-
   it('look reveals; tear costs canopy durability', () => {
     const c = ctx();
     const b = startBattle(ps, 100, rat, 1, false, [], c);
-    b.choosing = true;
-    chooseAction(b, { type: 'look' });
-    tick(b, 0.5, c);
+    b.pending = { action: { type: 'look' }, t: 0 };
+    tick(b, 0.01, c);
     expect(b.revealed).toBe(true);
     b.attack = { intent: 'tear', hidden: false, t: 0.01, total: 1, early: false };
     expect(tick(b, 0.05, c).canopyDelta).toBe(-1);
   });
-
-  it('cooldowns count my actions', () => {
+  it('cooldowns count my actions; auto attack falls back to the next skill', () => {
     const c = ctx();
-    const b = startBattle(ps, 100, soldier, 1, false, ['thrust'], c);
-    b.choosing = true;
-    chooseAction(b, { type: 'skill', skill: 'thrust', part: 'body' });
-    tick(b, 1, c);
+    const b = startBattle(ps, 100, soldier, 1, false, ['thrust', 'slash'], c);
+    b.pending = { action: { type: 'skill', skill: 'thrust' }, t: 0 };
+    tick(b, 0.01, c);
     expect(canUseSkill(b, 'thrust')).toBe(false);
+    expect(nextAction(b)).toEqual({ type: 'skill', skill: 'slash' });
   });
-
   it('fear narrows the parry window, hides intents, can blank out the bestiary', () => {
     expect(parryWindow(10)).toBeLessThan(parryWindow(0));
     expect(parryWindow(100)).toBe(BALANCE.combat.parryWindowMin);
