@@ -88,10 +88,13 @@ export const BALANCE = {
     parryWindow: 0.26,
     parryWindowPerFear: 0.015,
     parryWindowMin: 0.08,
-    /** 너무 일찍 누르면 빈틈: 받는 피해 배율 */
+    /** 패링 실패(창 밖에서 누름): 내 게이지가 이 시간 멈추고, 그 안에 맞으면 받는 피해 배율 */
+    missFreeze: 0.6,
     earlyMult: 1.5,
-    /** 공격이 안 오는데 누르면 잠깐 못 누름(초) */
-    whiffLock: 0.4,
+    /** 패링 성공: 이 시간 동안 적 게이지 -30% (흐트러짐), 내 게이지 +30% (기세). 연속 성공하면 갱신 */
+    parryBuffTime: 3,
+    staggerSlow: 0.3,
+    momentumBoost: 0.3,
     /** 패링 성공: 반격 피해(공격력 배율), 적 게이지 감소, 공격을 취소하고 패링했을 때 돌려받는 내 게이지 */
     parryCounter: 0.5,
     parryEnemyGauge: 40,

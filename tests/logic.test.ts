@@ -120,22 +120,34 @@ describe('gauge battle', () => {
     const eHp = b.e.hp;
     const res = pressParry(b, c);
     expect(res.logs.some((l) => l.kind === 'parry')).toBe(true);
+    expect(b.freezeT).toBe(0);
     expect(b.attack).toBeNull();
     expect(b.e.hp).toBeLessThan(eHp);
     expect(b.p.hp).toBe(100);
     expect(b.eGauge).toBeLessThan(0);
   });
 
-  it('pressing too early leaves an opening (more damage)', () => {
+  it('a missed parry freezes my gauge and opens me up (x1.5) if hit meanwhile', () => {
     const c = ctx();
     const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    runUntil(b, c, () => !!b.attack);
+    b.pGauge = 10;
     const res = pressParry(b, c);
-    expect(res.logs[0].kind).toBe('early');
-    const dmgNormal = Math.max(1, Math.round(b.e.atk));
-    runUntil(b, c, () => !b.attack);
-    expect(100 - b.p.hp).toBe(Math.round(dmgNormal * BALANCE.combat.earlyMult));
+    expect(res.logs[0].kind).toBe('miss');
+    tick(b, 0.3, c);
+    expect(b.pGauge).toBe(10);
+    b.attack = { intent: 'attack', hidden: false, t: 0.01, total: 1, early: false };
+    tick(b, 0.05, c);
+    expect(100 - b.p.hp).toBe(Math.round(Math.max(1, Math.round(b.e.atk)) * BALANCE.combat.earlyMult));
+  });
+
+  it('a successful parry staggers the enemy and gives me momentum', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    b.attack = { intent: 'attack', hidden: false, t: 0.05, total: 1, early: false };
+    pressParry(b, c);
+    expect(b.staggerT).toBe(BALANCE.combat.parryBuffTime);
+    expect(b.momentumT).toBe(BALANCE.combat.parryBuffTime);
   });
 
   it('parrying while my attack is winding up cancels it; success refunds half the gauge', () => {

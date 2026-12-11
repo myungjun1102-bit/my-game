@@ -92,6 +92,7 @@ interface Fight {
   menuFor: string;
   eBaseY: number;
   posed: boolean;
+  pStatus: Phaser.GameObjects.Text;
   lastLogs: string[];
   ending: boolean;
 }
@@ -267,6 +268,7 @@ export class RoomScene extends Phaser.Scene {
       menuFor: '',
       eBaseY: 302 - eh / 2,
       posed: false,
+      pStatus: this.ui(text(this, P_X, 334, '', 12, '#7fd18b', 0.5)),
       lastLogs: [kind === 'boss' ? `${monster.name}이(가) 나타났다! (공포 +2)` : `${battle.e.name}이(가) 나타났다!${elite ? ' (공포 +1)' : ''}`],
       ending: false,
     };
@@ -362,10 +364,11 @@ export class RoomScene extends Phaser.Scene {
     if (lg.kind === 'parry') {
       this.cameras.main.flash(120, 255, 230, 150);
       floatText(this, f.pRect.x, f.pRect.y - 70, '패링!', '#ffe08a', 26);
-    } else if (lg.kind === 'early') {
-      floatText(this, f.pRect.x, f.pRect.y - 70, '빈틈!', '#ff6b6b', 20);
-    } else if (lg.kind === 'whiff') {
-      floatText(this, f.pRect.x, f.pRect.y - 60, '헛손질', COLORS.dim, 14);
+    } else if (lg.kind === 'miss') {
+      // 빗나간 패링: 잠깐 굳는다 (연타하면 계속 굳음)
+      floatText(this, f.pRect.x, f.pRect.y - 60, '빈틈!', '#ff6b6b', 16);
+      f.pRect.setFillStyle(0x3a4a5a);
+      this.time.delayedCall(BALANCE.combat.missFreeze * 1000, () => f.pRect.active && f.pRect.setFillStyle(COLORS.player));
       return;
     } else if (lg.kind === 'enemyParry') {
       floatText(this, f.eRect.x, f.eRect.y - f.eRect.height / 2 - 20, '막았다!', '#ff9f43', 22);
@@ -399,7 +402,8 @@ export class RoomScene extends Phaser.Scene {
       g.lineStyle(1, 0x555555).strokeRect(x, y, 120, 10);
       g.fillStyle(color).fillRect(x + 1, y + 1, 118 * Phaser.Math.Clamp(v / 100, 0, 1), 8);
     };
-    gauge(P_X - 60, 312, b.pGauge, b.pending ? 0xffd966 : 0x6fa8dc);
+    gauge(P_X - 60, 312, b.pGauge, b.freezeT > 0 ? 0x555566 : b.momentumT > 0 ? 0x7fd18b : b.pending ? 0xffd966 : 0x6fa8dc);
+    f.pStatus.setText(b.freezeT > 0 ? '빈틈 (게이지 멈춤)' : b.momentumT > 0 ? `기세 ${b.momentumT.toFixed(1)}초` : '');
     // 적 게이지는 보이지 않는다. 공격은 몬스터의 준비 모션을 보고 읽는다
     this.poseEnemy();
 
@@ -427,6 +431,7 @@ export class RoomScene extends Phaser.Scene {
     if (b.e.slowed) tags.push('느려짐');
     if (b.e.weakened) tags.push('약해짐');
     if (b.smoke) tags.push('연막 중');
+    if (b.staggerT > 0) tags.push(`흐트러짐 ${b.staggerT.toFixed(1)}초`);
     f.statusText.setText(tags.join(' · '));
   }
 

@@ -49,7 +49,7 @@ export interface EnemyAttack {
   t: number;
   /** 이번 공격의 준비 시간 (모션 진행도 계산용) */
   total: number;
-  /** 너무 일찍 패링을 눌렀다 (빈틈) */
+  /** (예전 규칙, 안 씀) */
   early: boolean;
 }
 
@@ -69,7 +69,11 @@ export interface Battle {
   autoSkills: string[];
   pending: { action: PlayerAction; t: number } | null;
   attack: EnemyAttack | null;
-  parryLock: number;
+  /** 패링 실패: 내 게이지가 멈춘 남은 시간, 이 시간 안에 맞으면 피해 ×1.5 (빈틈) */
+  freezeT: number;
+  /** 패링 성공: 적 '흐트러짐'(게이지 느려짐), 내 '기세'(게이지 빨라짐) 남은 시간 */
+  staggerT: number;
+  momentumT: number;
   cooldowns: Record<string, number>;
   usesLeft: Record<string, number>;
   smoke: boolean;
@@ -92,7 +96,7 @@ export interface BattleLog {
   damage?: number;
   part?: string;
   reaction?: Reaction;
-  kind?: 'parry' | 'early' | 'enemyParry' | 'windup' | 'whiff' | 'cancel' | 'swing';
+  kind?: 'parry' | 'miss' | 'enemyParry' | 'windup' | 'cancel' | 'swing';
 }
 
 export interface StepResult {
@@ -151,7 +155,9 @@ export function startBattle(
     autoSkills: skills.filter((s) => SKILLS[s].kind === 'hit'),
     pending: null,
     attack: null,
-    parryLock: 0,
+    freezeT: 0,
+    staggerT: 0,
+    momentumT: 0,
     cooldowns: {},
     usesLeft,
     smoke: false,
@@ -185,7 +191,8 @@ function nextIntent(b: Battle, ctx: BattleCtx) {
 }
 
 export function enemyRate(b: Battle): number {
-  return b.e.speed * BALANCE.combat.gaugePerSpeed * (b.e.slowed ? BALANCE.combat.slowMult : 1);
+  const c = BALANCE.combat;
+  return b.e.speed * c.gaugePerSpeed * (b.e.slowed ? c.slowMult : 1) * (b.staggerT > 0 ? 1 - c.staggerSlow : 1);
 }
 
 export function canUseSkill(b: Battle, id: string): boolean {
@@ -416,8 +423,9 @@ function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResu
     logs.push({ actor: 'enemy', text: '낙하산을 찢었다! (내구도 -1)' });
     return;
   }
-  const d = Math.round(intentDamage(b, atk.intent) * (atk.early ? c.earlyMult : 1));
-  const tag = atk.early ? ' (빈틈!)' : '';
+  const open = b.freezeT > 0;
+  const d = Math.round(intentDamage(b, atk.intent) * (open ? c.earlyMult : 1));
+  const tag = open ? ' (빈틈!)' : '';
   if (atk.intent === 'fear') {
     const gain = knowsWeakness(ctx.known, b.e.monster) ? Math.ceil(c.fearAttackGain / 2) : c.fearAttackGain;
     res.fearDelta += gain;
@@ -433,7 +441,9 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   const res = emptyResult();
   if (b.over) return res;
   b.time += dt;
-  b.parryLock = Math.max(0, b.parryLock - dt);
+  b.freezeT = Math.max(0, b.freezeT - dt);
+  b.staggerT = Math.max(0, b.staggerT - dt);
+  b.momentumT = Math.max(0, b.momentumT - dt);
 
   // 내 행동
   if (b.pending) {
@@ -446,7 +456,7 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
       if (b.over) return res;
     }
   } else {
-    b.pGauge = Math.min(100, b.pGauge + b.pRate * dt);
+    b.pGauge = Math.min(100, b.pGauge + playerRate(b) * dt);
     if (b.pGauge >= 100) {
       // 게이지가 차면 자동으로 공격 (예약한 행동이 있으면 그것)
       const action = nextAction(b);
@@ -462,7 +472,6 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
     if (b.attack.t <= 0) {
       const atk = b.attack;
       b.attack = null;
-      b.parryLock = 0;
       resolveEnemy(b, atk, ctx, res);
       nextIntent(b, ctx);
       if (b.over) return res;
@@ -481,38 +490,45 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   return res;
 }
 
-/** 패링 키. 공격이 오는 중이 아니면 헛손질(잠깐 못 누름) */
+/**
+ * 패링 키.
+ * - 성공(맞기 직전 창 안): 피해 0, 반격, 적 게이지 감소, 3초 동안 적 '흐트러짐'(게이지 -30%) + 내 '기세'(게이지 +30%).
+ *   연속 성공하면 3초가 다시 갱신된다 (중첩 없음).
+ * - 실패(창 밖, 공격이 없을 때 포함): 내 게이지가 0.6초 멈추고, 그 안에 맞으면 피해 ×1.5. 연타하면 계속 멈춘다.
+ * - 내 공격이 나가는 중에 적 공격이 오고 있으면 공격을 취소하고 패링한다 (성공하면 게이지 절반 회복).
+ */
 export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   const c = BALANCE.combat;
   const res = emptyResult();
-  if (b.over || b.parryLock > 0) return res;
-  if (!b.attack) {
-    b.parryLock = c.whiffLock;
-    res.logs.push({ actor: 'player', text: '헛손질', kind: 'whiff' });
-    return res;
-  }
-  const canceled = !!b.pending;
+  if (b.over) return res;
+  const canceled = !!b.pending && !!b.attack;
   if (canceled) {
     // 공격을 취소하고 패링: 취소한 공격은 사라지고 게이지는 쓴 것으로 친다
     b.pending = null;
     b.pGauge = 0;
     res.logs.push({ actor: 'player', text: '공격을 멈추고 막는다', kind: 'cancel' });
   }
-  if (b.attack.t <= parryWindow(ctx.fear)) {
+  if (b.attack && b.attack.t <= parryWindow(ctx.fear)) {
     b.attack = null;
-    b.parryLock = 0;
     const d = Math.max(1, Math.round(b.p.atk * c.parryCounter));
     b.eGauge = Math.max(-c.parryEnemyGauge, b.eGauge - c.parryEnemyGauge);
     if (canceled) b.pGauge = c.parryRefund;
+    b.staggerT = c.parryBuffTime;
+    b.momentumT = c.parryBuffTime;
     res.logs.push({ actor: 'player', text: canceled ? '패링! 반격 (게이지 절반 회복)' : '패링! 반격', damage: d, kind: 'parry' });
     damageEnemy(b, d, null);
     nextIntent(b, ctx);
   } else {
-    b.attack.early = true;
-    b.parryLock = b.attack.t;
-    res.logs.push({ actor: 'player', text: '너무 일찍! 빈틈이 생겼다', kind: 'early' });
+    b.freezeT = c.missFreeze;
+    res.logs.push({ actor: 'player', text: '패링 실패! 빈틈', kind: 'miss' });
   }
   return res;
+}
+
+/** 내 게이지 속도: 기세 +30%, 패링 실패로 멈춤 */
+export function playerRate(b: Battle): number {
+  if (b.freezeT > 0) return 0;
+  return b.pRate * (b.momentumT > 0 ? 1 + BALANCE.combat.momentumBoost : 1);
 }
 
 /**
