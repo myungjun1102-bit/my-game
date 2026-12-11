@@ -9,7 +9,7 @@ import { Rng } from './rng';
  * - 용사와 적 모두 게이지가 차면 행동한다. 게이지 속도 = 속도 (무게 5kg마다 -10%).
  * - 내 게이지가 차서 행동을 고르는 동안에는 모든 게이지가 멈춘다.
  * - 행동: 부위 공격(장비 기술) / 도감 보기 / 재료 던지기 / 소모품.
- * - 적 공격은 예고(windup) 뒤에 들어온다. 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소.
+ * - 적 공격은 준비 모션(몬스터마다 다른 모션·속도) 뒤에 들어온다. 화면에 타이밍 표시는 없다. 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소.
  *   너무 일찍 누르면 빈틈(피해 증가). 내 공격이 나가는 중에 누르면 공격을 취소하고 패링
  *   (취소한 공격은 사라지고, 패링에 성공하면 게이지 절반을 돌려받는다).
  * - 지능 높은 적(정예·보스 등)은 같은 부위를 연달아 노리면 막고 반격한다.
@@ -46,6 +46,8 @@ export interface EnemyAttack {
   hidden: boolean;
   /** 맞기까지 남은 시간 */
   t: number;
+  /** 이번 공격의 준비 시간 (모션 진행도 계산용) */
+  total: number;
   /** 너무 일찍 패링을 눌렀다 (빈틈) */
   early: boolean;
 }
@@ -412,7 +414,9 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
     b.eGauge += enemyRate(b) * dt;
     if (b.eGauge >= 100) {
       b.eGauge = 0;
-      b.attack = { intent: b.intent, hidden: b.intentHidden, t: BALANCE.combat.windup, early: false };
+      const ws = b.e.monster.windups;
+      const w = ws[Math.floor(ctx.rng() * ws.length) % ws.length];
+      b.attack = { intent: b.intent, hidden: b.intentHidden, t: w, total: w, early: false };
       res.logs.push({ actor: 'enemy', text: b.intentHidden ? '???' : INTENT_LABEL[b.intent], kind: 'windup' });
     }
   }

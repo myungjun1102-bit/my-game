@@ -9,7 +9,6 @@ import {
   INTENT_LABEL,
   intentDamage,
   knowsWeakness,
-  parryWindow,
   partsForgotten,
   PlayerAction,
   pressParry,
@@ -90,6 +89,8 @@ interface Fight {
   menu: Phaser.GameObjects.Container;
   sub: null | 'throw' | 'item';
   menuFor: string;
+  eBaseY: number;
+  posed: boolean;
   lastLogs: string[];
   ending: boolean;
 }
@@ -253,6 +254,8 @@ export class RoomScene extends Phaser.Scene {
       menu,
       sub: null,
       menuFor: '',
+      eBaseY: 302 - eh / 2,
+      posed: false,
       lastLogs: [kind === 'boss' ? `${monster.name}이(가) 나타났다! (공포 +2)` : `${battle.e.name}이(가) 나타났다!${elite ? ' (공포 +1)' : ''}`],
       ending: false,
     };
@@ -334,7 +337,12 @@ export class RoomScene extends Phaser.Scene {
     const me = lg.actor === 'player';
     const actor = me ? f.pRect : f.eRect;
     const target = me ? f.eRect : f.pRect;
-    if (lg.kind === 'windup') return;
+    if (lg.kind === 'windup') {
+      // 공격 시작: 눈이 번뜩인다
+      const glint = this.ui(this.add.star(f.eRect.x - f.eRect.width * 0.2, f.eRect.y - f.eRect.height * 0.3, 4, 3, 10, 0xffffff));
+      this.tweens.add({ targets: glint, scale: 1.8, alpha: 0, duration: 260, onComplete: () => glint.destroy() });
+      return;
+    }
     if (lg.kind === 'parry') {
       this.cameras.main.flash(120, 255, 230, 150);
       floatText(this, f.pRect.x, f.pRect.y - 70, '패링!', '#ffe08a', 26);
@@ -376,7 +384,8 @@ export class RoomScene extends Phaser.Scene {
       g.fillStyle(color).fillRect(x + 1, y + 1, 118 * Phaser.Math.Clamp(v / 100, 0, 1), 8);
     };
     gauge(P_X - 60, 312, b.pGauge, b.choosing ? 0xffd966 : 0x6fa8dc);
-    gauge(E_X - 60, 312, Math.max(0, b.eGauge), 0xe08a4a);
+    // 적 게이지는 보이지 않는다. 공격은 몬스터의 준비 모션을 보고 읽는다
+    this.poseEnemy();
 
     // 적 의도 / 공격 예고
     const known = f.ctx.known;
@@ -384,19 +393,7 @@ export class RoomScene extends Phaser.Scene {
     const atk = b.attack;
     if (atk) {
       const label = atk.hidden ? '???' : `${INTENT_LABEL[atk.intent]}${atk.intent === 'tear' ? '' : ` ${intentDamage(b, atk.intent)}`}`;
-      f.intentText.setText(`▶ ${label}!`).setColor(atk.hidden ? '#b08ad0' : atk.intent === 'tear' ? COLORS.bad : '#ffb070');
-      // 예고 막대: 오른쪽 끝(금색)에 왔을 때 [Space] → 패링. 공포로 의도가 가려지면 막대도 안 보인다
-      const bx = P_X - 100;
-      const by = 150;
-      const bw = 200;
-      g.fillStyle(0x000000, 0.8).fillRect(bx, by, bw, 14);
-      const win = parryWindow(f.ctx.fear);
-      g.fillStyle(0xffd966, 0.85).fillRect(bx + bw * (1 - win / c.windup), by, bw * (win / c.windup), 14);
-      g.lineStyle(1, 0xbfb59a).strokeRect(bx, by, bw, 14);
-      if (!atk.hidden) {
-        const prog = 1 - atk.t / c.windup;
-        g.fillStyle(atk.early ? 0xff4444 : 0xffffff).fillRect(bx + bw * prog - 2, by - 4, 4, 22);
-      }
+      f.intentText.setText(label).setColor(atk.hidden ? '#b08ad0' : atk.intent === 'tear' ? COLORS.bad : '#ffb070');
     } else {
       const fearGain = knowsWeakness(known, m) ? Math.ceil(c.fearAttackGain / 2) : c.fearAttackGain;
       const it = b.intent;
@@ -415,6 +412,57 @@ export class RoomScene extends Phaser.Scene {
     if (b.e.weakened) tags.push('약해짐');
     if (b.smoke) tags.push('연막 중');
     f.statusText.setText(tags.join(' · '));
+  }
+
+  /**
+   * 적의 공격 준비 모션 (타이밍 표시 대신).
+   * 몬스터마다 모션과 준비 시간이 다르고, 같은 몬스터도 빠른 공격·뜸 들이는 공격을 섞는다.
+   * 맞기 직전(lungeTime) 플레이어 쪽으로 덤벼든다 → 그 순간에 패링.
+   */
+  private poseEnemy() {
+    const f = this.fight!;
+    const e = f.eRect;
+    const atk = f.battle.attack;
+    if (!atk) {
+      if (f.posed) {
+        f.posed = false;
+        e.setPosition(E_X, f.eBaseY).setScale(1).setAngle(0);
+      }
+      return;
+    }
+    f.posed = true;
+    const lungeT = BALANCE.combat.lungeTime;
+    const chargeLen = Math.max(0.01, atk.total - lungeT);
+    const charge = Phaser.Math.Easing.Sine.Out(Phaser.Math.Clamp(1 - (atk.t - lungeT) / chargeLen, 0, 1));
+    const lunge = Phaser.Math.Easing.Quadratic.In(Phaser.Math.Clamp(1 - atk.t / lungeT, 0, 1));
+    const h = e.height;
+    let x = E_X;
+    let y = f.eBaseY;
+    let sx = 1;
+    let sy = 1;
+    let ang = 0;
+    const shake = Math.sin(f.battle.time * 70) * 2 * charge;
+    switch (f.battle.e.monster.motion) {
+      case 'crouch': // 움츠렸다가 튀어나온다
+        sx = 1 + 0.22 * charge;
+        sy = 1 - 0.32 * charge;
+        y += h * 0.16 * charge;
+        x += 28 * charge + shake;
+        break;
+      case 'raise': // 몸을 치켜들었다가 내리친다
+        sy = 1 + 0.25 * charge;
+        y -= h * 0.12 * charge;
+        x += 14 * charge + shake;
+        break;
+      case 'lean': // 뒤로 젖혔다가 덮친다
+        ang = 14 * charge;
+        x += 42 * charge + shake;
+        break;
+    }
+    x += (P_X + 95 - x) * lunge;
+    e.setPosition(x, y)
+      .setScale(sx + (1 - sx) * lunge, sy + (1 - sy) * lunge)
+      .setAngle(ang * (1 - lunge));
   }
 
   private menuKey(): string {
@@ -458,7 +506,7 @@ export class RoomScene extends Phaser.Scene {
 
     if (!b.choosing) {
       const hint = b.pending ? '공격 중… 적 공격이 오면 [Space]로 취소하고 패링' : '게이지가 차면 행동을 고른다';
-      add(text(this, CX, 448, `${hint}\n[Space] 패링: 예고 막대가 금색 칸에 들어왔을 때 (너무 일찍 누르면 빈틈)`, 14, COLORS.text, 0.5).setAlign('center'));
+      add(text(this, CX, 448, `${hint}\n[Space] 패링: 몬스터가 덤벼드는 순간 (너무 일찍 누르면 빈틈)`, 14, COLORS.text, 0.5).setAlign('center'));
       return;
     }
     add(text(this, CX, 414, '행동을 고르는 동안 시간이 멈춘다', 12, '#ffd966', 0.5));

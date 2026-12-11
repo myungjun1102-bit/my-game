@@ -27,6 +27,13 @@ export interface Monster {
   baseDrop: MatId;
   /** 지능 높은 적: 같은 부위를 연달아 노리면 막고 반격 (정예는 항상) */
   smart?: boolean;
+  /**
+   * 공격 준비 시간(초) 후보. 공격할 때마다 하나를 고른다 → 빠른 공격·뜸 들이는 공격을 섞는다.
+   * 화면에는 타이밍 표시가 없고, 몬스터의 준비 모션을 보고 패링한다.
+   */
+  windups: number[];
+  /** 준비 모션: crouch(움츠렸다 튀어나옴) / raise(몸을 치켜들었다 내리침) / lean(뒤로 젖혔다 덮침) */
+  motion: 'crouch' | 'raise' | 'lean';
   hpMult: number;
   atkMult: number;
   speed: number;
@@ -52,6 +59,8 @@ export const MONSTERS: Monster[] = [
       { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'sinew' },
     ],
     baseDrop: 'hide',
+    windups: [0.55, 0.75],
+    motion: 'crouch',
     hpMult: 0.9,
     atkMult: 1,
     speed: 12,
@@ -71,6 +80,8 @@ export const MONSTERS: Monster[] = [
       { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'bone' },
     ],
     baseDrop: 'bone',
+    windups: [1.1, 1.5],
+    motion: 'raise',
     hpMult: 1.2,
     atkMult: 1.1,
     speed: 8,
@@ -89,6 +100,8 @@ export const MONSTERS: Monster[] = [
       { id: 'body', name: '몸통', reaction: 'normal', drop: 'bone' },
     ],
     baseDrop: 'feather',
+    windups: [0.5, 0.9, 1.3],
+    motion: 'raise',
     hpMult: 0.7,
     atkMult: 0.9,
     speed: 14,
@@ -109,6 +122,8 @@ export const MONSTERS: Monster[] = [
     ],
     baseDrop: 'vial',
     smart: true,
+    windups: [0.8, 1.4],
+    motion: 'lean',
     hpMult: 1,
     atkMult: 1,
     speed: 9,
@@ -129,6 +144,8 @@ export const MONSTERS: Monster[] = [
     ],
     baseDrop: 'stone',
     smart: true,
+    windups: [1.3, 1.8],
+    motion: 'raise',
     hpMult: 1.5,
     atkMult: 1.15,
     speed: 7,
@@ -152,6 +169,8 @@ export const BOSSES: Record<number, Monster> = {
     ],
     baseDrop: 'core',
     smart: true,
+    windups: [0.9, 1.6],
+    motion: 'raise',
     hpMult: 4,
     atkMult: 1.3,
     speed: 9,
@@ -173,6 +192,8 @@ export const BOSSES: Record<number, Monster> = {
     ],
     baseDrop: 'core',
     smart: true,
+    windups: [0.6, 1.0, 1.5],
+    motion: 'lean',
     hpMult: 5,
     atkMult: 1.4,
     speed: 11,

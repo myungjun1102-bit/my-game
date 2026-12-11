@@ -133,7 +133,7 @@ describe('gauge battle', () => {
     const c = ctx();
     const b = startBattle(ps, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    b.attack = { intent: 'attack', hidden: false, t: 0.05, early: false };
+    b.attack = { intent: 'attack', hidden: false, t: 0.05, total: 1, early: false };
     b.pending = { action: { type: 'skill', skill: 'punch', part: 'body' }, t: 0.3 };
     b.pGauge = 100;
     pressParry(b, c);
@@ -163,7 +163,7 @@ describe('gauge battle', () => {
     chooseAction(b, { type: 'look' });
     tick(b, 0.5, c);
     expect(b.revealed).toBe(true);
-    b.attack = { intent: 'tear', hidden: false, t: 0.01, early: false };
+    b.attack = { intent: 'tear', hidden: false, t: 0.01, total: 1, early: false };
     expect(tick(b, 0.05, c).canopyDelta).toBe(-1);
   });
 
