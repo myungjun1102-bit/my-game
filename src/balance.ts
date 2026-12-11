@@ -128,6 +128,8 @@ export const BALANCE = {
   },
 
   /** 공포 (0~10) */
+  /** 재료 등급 (뼛조각·질긴 가죽·쇳조각·힘줄): 무게는 같고 가치 ×1/×2.5/×6. floors = 괜찮은·쓸모있는이 떨어지기 시작하는 층 */
+  grade: { valueMult: [1, 2.5, 6], floors: [4, 7], borderMix: 0.3, mergeCount: 3 },
   /** 마을 재료 교환소 (처음부터 열림): 내는 가치의 rate만큼 받음(내림). 공포 결정은 받을 수 없다 */
   exchange: { rate: 0.6, notReceivable: ['core'] as const },
   /** 구석 미니맵: 공포가 fadeFrom부터 흐려지고, hideUnknownAt부터 안 가 본 방(?)이 사라진다 */

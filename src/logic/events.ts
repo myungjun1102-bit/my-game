@@ -1,7 +1,7 @@
 import { Rng, pick } from './rng';
 import { addFear, gainMaterials, heal, playerStats, RunState } from './run';
 import { MetaSave } from './save';
-import { describeBag, payValue, treasureMats } from './materials';
+import { describeBag, dropGrade, payValue, treasureMats, withGrade } from './materials';
 import { recipeById, recipeName, rollScroll } from './items';
 
 /**
@@ -63,7 +63,7 @@ export const EVENTS: GameEvent[] = [
       addFear(run, 1);
       const id = rollScroll(rng, run.floor, [...meta.recipes, ...run.scrolls]);
       if (!id) {
-        gainMaterials(run, { iron: 3 });
+        gainMaterials(run, { [withGrade('iron', dropGrade(run.floor, rng))]: 3 });
         return '두루마리는 이미 아는 내용이었다. 대신 쇳조각을 챙겼다. (공포 +1)';
       }
       run.scrolls.push(id);

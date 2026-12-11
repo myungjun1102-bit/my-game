@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 import { BALANCE } from '../balance';
-import { Bag, canReceive, describeBag, exchange, exchangeQuote, MAT_IDS, MatId, MATERIALS } from '../logic/materials';
+import { Bag, canReceive, describeBag, exchange, exchangeQuote, MAT_IDS, MatId, MATERIALS, mergeUp, nextGrade } from '../logic/materials';
+
+const ROWS = 10;
 import { saveMeta, state } from '../state';
 import { button, COLORS, text, W } from '../ui';
 
@@ -12,6 +14,7 @@ export class ExchangeScene extends Phaser.Scene {
   private give: Bag = {};
   private want: MatId | null = null;
   private note = '';
+  private page = 0;
 
   constructor() {
     super('Exchange');
@@ -23,42 +26,65 @@ export class ExchangeScene extends Phaser.Scene {
     const rate = Math.round(BALANCE.exchange.rate * 100);
     text(this, W / 2, 26, '재료 교환소', 24, COLORS.gold, 0.5);
     text(this, W / 2, 54, `낸 재료 가치의 ${rate}%만큼 원하는 재료를 받는다 (남는 가치는 버려짐). 공포 결정은 받을 수 없다.`, 13, COLORS.dim, 0.5);
-    if (this.note) text(this, W / 2, 78, this.note, 14, COLORS.good, 0.5);
+    if (this.note) text(this, W / 2, 74, this.note, 14, COLORS.good, 0.5);
 
-    // 왼쪽: 낼 재료 (창고 개수, - +)
-    text(this, 40, 100, '낼 재료  (창고 / 낼 개수)', 14);
-    MAT_IDS.forEach((id, i) => {
+    // 왼쪽: 창고에 있는 재료 (- + 로 낼 개수, 합치기 = 3개 → 한 등급 위 1개)
+    const owned = MAT_IDS.filter((id) => (m.materials[id] ?? 0) > 0);
+    const pages = Math.max(1, Math.ceil(owned.length / ROWS));
+    this.page = Math.min(this.page, pages - 1);
+    text(this, 30, 96, `창고 재료 (창고 / 낼 개수) · 합치기: 같은 재료 ${BALANCE.grade.mergeCount}개 → 한 등급 위 1개`, 13);
+    if (!owned.length) text(this, 30, 130, '창고에 재료가 없다', 13, COLORS.dim);
+    owned.slice(this.page * ROWS, (this.page + 1) * ROWS).forEach((id, i) => {
       const mat = MATERIALS[id];
       const have = m.materials[id] ?? 0;
       const g = this.give[id] ?? 0;
-      const y = 136 + i * 32;
-      text(this, 40, y - 9, `${mat.name} (가치 ${mat.value})`, 13, have ? COLORS.text : COLORS.dim);
-      text(this, 230, y - 9, `${have}`, 13, COLORS.dim);
+      const y = 130 + i * 31;
+      text(this, 30, y - 9, `${mat.name} (${mat.value})`, 12, COLORS.text);
+      text(this, 200, y - 9, `${have}`, 12, COLORS.dim);
       const set = (v: number) => {
         this.give[id] = Phaser.Math.Clamp(v, 0, have);
         if (!this.give[id]) delete this.give[id];
         this.note = '';
         this.scene.restart();
       };
-      button(this, 290, y, 30, 26, '−', () => set(g - 1), { size: 14, enabled: g > 0 });
-      text(this, 330, y - 9, `${g}`, 14, g ? COLORS.gold : COLORS.dim, 0.5);
-      button(this, 370, y, 30, 26, '+', () => set(g + 1), { size: 14, enabled: g < have });
-      button(this, 420, y, 46, 26, '전부', () => set(have), { size: 11, enabled: have > 0 && g < have });
+      button(this, 250, y, 28, 24, '−', () => set(g - 1), { size: 13, enabled: g > 0 });
+      text(this, 286, y - 9, `${g}`, 13, g ? COLORS.gold : COLORS.dim, 0.5);
+      button(this, 322, y, 28, 24, '+', () => set(g + 1), { size: 13, enabled: g < have });
+      button(this, 370, y, 44, 24, '전부', () => set(have), { size: 11, enabled: g < have });
+      const up = nextGrade(id);
+      if (up) {
+        const free = have - g;
+        button(this, 444, y, 52, 24, '합치기', () => {
+          if (mergeUp(m.materials, id)) {
+            this.note = `${mat.name} ${BALANCE.grade.mergeCount}개 → ${MATERIALS[up].name} 1개`;
+            saveMeta();
+            this.scene.restart();
+          }
+        }, { size: 11, enabled: free >= BALANCE.grade.mergeCount, color: 0x2a3a2a });
+      }
     });
+    if (pages > 1) {
+      button(this, 250, 130 + ROWS * 31, 120, 24, `재료 ${this.page + 1}/${pages} ▶`, () => {
+        this.page = (this.page + 1) % pages;
+        this.scene.restart();
+      }, { size: 11 });
+    }
 
-    // 오른쪽: 받을 재료
-    text(this, 520, 100, '받을 재료', 14);
-    MAT_IDS.forEach((id, i) => {
-      const ok = canReceive(id);
-      const y = 136 + i * 32;
+    // 오른쪽: 받을 재료 (두 줄)
+    text(this, 530, 96, '받을 재료', 13);
+    const receivable = MAT_IDS.filter(canReceive);
+    receivable.forEach((id, i) => {
+      const x = 625 + (i % 2) * 200;
+      const y = 130 + Math.floor(i / 2) * 31;
       const q = exchangeQuote(this.give, id);
-      const label = ok ? `${MATERIALS[id].name}${this.give[id] ? '  (내는 중)' : bagHasValue(this.give) ? `  → ${q.receive}개` : ''}` : `${MATERIALS[id].name}  (받을 수 없음)`;
-      button(this, 660, y, 260, 26, label, () => {
+      const label = `${MATERIALS[id].name}${this.give[id] ? ' (내는 중)' : bagHasValue(this.give) ? ` → ${q.receive}` : ''}`;
+      button(this, x, y, 192, 26, label, () => {
         this.want = id;
         this.note = '';
         this.scene.restart();
-      }, { size: 12, enabled: ok && !this.give[id], selected: this.want === id });
+      }, { size: 11, enabled: !this.give[id], selected: this.want === id });
     });
+    text(this, 725, 130 + Math.ceil(receivable.length / 2) * 31 - 8, '공포 결정은 받을 수 없다 (낼 수만 있음)', 11, COLORS.dim, 0.5);
 
     // 견적 + 교환
     const q = this.want ? exchangeQuote(this.give, this.want) : null;

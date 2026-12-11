@@ -16,7 +16,7 @@ import {
 } from '../src/logic/combat';
 import { applyWatchtower, arrivalX, minimapLayout, exitRevealDistance, generateFloor, stairsOpen, updateCleared, visionRadius } from '../src/logic/floor';
 import { craft, enhanceCost, recipeById, RECIPES, rollScroll, START_RECIPES } from '../src/logic/items';
-import { bagWeight, battleDrops, canReceive, exchange, exchangeQuote, MATERIALS, payValue } from '../src/logic/materials';
+import { bagWeight, battleDrops, canReceive, dropGrade, mergeUp, nextGrade, exchange, exchangeQuote, MATERIALS, payValue } from '../src/logic/materials';
 import { BOSSES, MONSTERS, enemyBaseStats } from '../src/logic/monsters';
 import { makeRng } from '../src/logic/rng';
 import {
@@ -249,6 +249,10 @@ describe('materials and crafting', () => {
     expect(s.materials).toEqual({ iron: 0, bone: 0 });
     s.recipes.push('sword_r');
     s.materials = { iron: 9, sinew: 9, lens: 9 };
+    s.buildings.smithy = 1;
+    expect(craftItem(s, 'sword_r')).toBeNull(); // 희귀는 괜찮은 등급 재료가 필요
+    s.buildings.smithy = 0;
+    s.materials = { iron2: 9, sinew2: 9, lens: 9 };
     expect(craftItem(s, 'sword_r')).toBeNull();
     s.buildings.smithy = 1;
     expect(craftItem(s, 'sword_r')?.atk).toBe(12);
@@ -480,5 +484,40 @@ describe('material exchange', () => {
     expect(exchange(stash, { bone: 1 }, 'core')).toBe(0);
     expect(exchange(stash, { bone: 1 }, 'stone')).toBe(0);
     expect(stash).toEqual({ bone: 1 });
+  });
+});
+
+describe('material grades', () => {
+  it('same weight, more value per grade', () => {
+    expect(MATERIALS.bone3.weight).toBe(MATERIALS.bone.weight);
+    expect(MATERIALS.bone2.value).toBe(5);
+    expect(MATERIALS.bone3.value).toBe(12);
+    expect(MATERIALS.iron2.name).toBe('괜찮은 쇳조각');
+    expect(nextGrade('fang')).toBeNull();
+  });
+  it('drops by floor, elites one grade up', () => {
+    const never = () => 0.99;
+    expect(dropGrade(1, never)).toBe(1);
+    expect(dropGrade(5, never)).toBe(2);
+    expect(dropGrade(8, never)).toBe(3);
+    expect(dropGrade(2, never, 1)).toBe(2);
+    expect(dropGrade(9, never, 1)).toBe(3);
+    expect(dropGrade(3, () => 0)).toBe(2); // 경계 층은 섞인다
+    const bag = battleDrops('bone', 'hide', 5, 'combat', never);
+    expect(Object.keys(bag).sort()).toEqual(['bone2', 'hide2']);
+    expect(battleDrops('fang', 'hide', 1, 'combat', never).fang).toBe(1);
+  });
+  it('merge: 3 of a grade make 1 of the next', () => {
+    const stash = { sinew: 7, sinew3: 0 };
+    expect(mergeUp(stash, 'sinew')).toBe(true);
+    expect(mergeUp(stash, 'sinew')).toBe(true);
+    expect(mergeUp(stash, 'sinew')).toBe(false);
+    expect(stash).toEqual({ sinew: 1, sinew2: 2, sinew3: 0 });
+    expect(mergeUp({ bone3: 9 }, 'bone3')).toBe(false);
+  });
+  it('recipes need the grade of their rarity', () => {
+    expect(recipeById('sword_c').cost).toEqual({ iron: 2, bone: 2 });
+    expect(recipeById('sword_r').cost).toEqual({ iron2: 4, sinew2: 3, lens: 1 });
+    expect(recipeById('spear_l').cost).toEqual({ sinew3: 6, core: 2, feather: 4 });
   });
 });

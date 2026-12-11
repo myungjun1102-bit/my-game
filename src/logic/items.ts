@@ -1,5 +1,5 @@
 import { BALANCE } from '../balance';
-import { Bag } from './materials';
+import { Bag, Grade, gradeBag } from './materials';
 import { Rng, pick } from './rng';
 
 /**
@@ -123,7 +123,9 @@ export interface Recipe {
   cost: Bag;
 }
 
-const R = (id: string, slot: Slot, rarity: Rarity, type: number, cost: Bag): Recipe => ({ id, slot, rarity, type, cost });
+/** 레시피 등급에 맞는 재료 등급: 일반 = 낡은, 희귀 = 괜찮은, 전설 = 쓸모있는 */
+const RARITY_GRADE: Record<Rarity, Grade> = { common: 1, rare: 2, legend: 3 };
+const R = (id: string, slot: Slot, rarity: Rarity, type: number, cost: Bag): Recipe => ({ id, slot, rarity, type, cost: gradeBag(cost, RARITY_GRADE[rarity]) });
 
 export const RECIPES: Recipe[] = [
   R('sword_c', 'weapon', 'common', 1, { iron: 2, bone: 2 }),
