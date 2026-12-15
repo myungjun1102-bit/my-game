@@ -75,6 +75,38 @@ export const BALANCE = {
    * 게이지 전투 (2026-12-11 기획): 게이지가 차면 자동 공격 (예약한 행동이 있으면 그것).
    * 손맛은 타이밍 패링.
    */
+  /** 리듬 전투 (2026-12-15): 박자 노드에 맞춰 기본 공격, 스킬은 MP로 아무 때나 */
+  rhythm: {
+    /** 속도 refSpeed·가벼울 때 박자 간격(초). 속도가 낮거나 무거우면 길어진다 (무게 배율은 combat.weight*) */
+    baseBeat: 0.6,
+    refSpeed: 10,
+    /** 첫 노드가 판정 칸에 닿는 시각, 노드가 오른쪽 끝에서 판정 칸까지 오는 시간(초) */
+    firstBeat: 1.6,
+    travelTime: 1.6,
+    /** 판정 창(±초): 퍼펙트 / 굿 */
+    perfectWindow: 0.06,
+    goodWindow: 0.13,
+    /** 기본 공격 = 공격력 × basicPower (퍼펙트는 ×perfectMult) */
+    basicPower: 0.18,
+    perfectMult: 1.25,
+    /** 콤보: 1번마다 +comboStep, 최대 +comboMax */
+    comboStep: 0.04,
+    comboMax: 0.5,
+    /** MP: 최대, 시작, 퍼펙트·굿·패링 성공 때 충전 */
+    mpMax: 100,
+    mpStart: 20,
+    mpPerfect: 7,
+    mpGood: 5,
+    mpParry: 20,
+    /** 공포: fadeFrom부터 노드가 흐려지고(공포 1당 -fadePer, 최소 fadeMin), hideFrom부터 일부 노드가 안 보인다 (1당 hidePer, 최대 hideMax) */
+    fadeFrom: 5,
+    fadePer: 0.12,
+    fadeMin: 0.35,
+    hideFrom: 7,
+    hidePer: 0.1,
+    hideMax: 0.4,
+  },
+
   combat: {
     /** 부위 반응별 피해 배율 */
     reactionMult: { weak: 2, normal: 1, hard: 0.5 },
@@ -92,10 +124,10 @@ export const BALANCE = {
     parryWindow: 0.26,
     parryWindowPerFear: 0.015,
     parryWindowMin: 0.08,
-    /** 패링 실패(창 밖에서 누름): 내 게이지가 이 시간 멈추고, 그 안에 맞으면 받는 피해 배율 */
+    /** 패링 실패(창 밖에서 누름): 이 시간 동안 공격이 안 나가고(빈틈), 그 안에 맞으면 받는 피해 배율 */
     missFreeze: 0.6,
     earlyMult: 1.5,
-    /** 패링 성공: 이 시간 동안 적 게이지 -30% (흐트러짐), 내 게이지 +30% (기세). 연속 성공하면 갱신 */
+    /** 패링 성공: 이 시간 동안 적 게이지 -30% (흐트러짐), 내 피해 +30% (기세). 연속 성공하면 갱신 */
     parryBuffTime: 3,
     staggerSlow: 0.3,
     momentumBoost: 0.3,

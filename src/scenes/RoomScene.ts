@@ -4,10 +4,15 @@ import {
   Battle,
   BattleCtx,
   BattleLog,
+  canUseSkill,
+  comboMult,
   knownWeakPart,
-  nextAction,
+  nodeAlpha,
   partOdds,
-  queueAction,
+  pressAttack,
+  retempo,
+  skillMp,
+  useAction,
   INTENT_LABEL,
   intentDamage,
   knowsWeakness,
@@ -65,6 +70,11 @@ import { Bar, button, COLORS, floatText, NUM_KEYS, text, W } from '../ui';
 const CX = W / 2;
 const P_X = 230;
 const E_X = 560;
+/** 리듬 파이프라인: 화면 가로 전체, 노드는 오른쪽 끝에서 와서 판정 칸(HIT_X)에 닿는다 */
+const PIPE_Y = 384;
+const PIPE_L = 24;
+const PIPE_R = W - 24;
+const HIT_X = 84;
 
 export type RoomData =
   | { mode: 'content' }
@@ -81,8 +91,10 @@ interface Fight {
   eRect: Phaser.GameObjects.Rectangle;
   pBar: Bar;
   eBar: Bar;
-  /** 매 프레임 다시 그리는 것 (게이지, 예고 막대) */
+  /** 매 프레임 다시 그리는 것 (파이프라인·노드·MP) */
   live: Phaser.GameObjects.Graphics;
+  comboText: Phaser.GameObjects.Text;
+  judgeText: Phaser.GameObjects.Text;
   intentText: Phaser.GameObjects.Text;
   statusText: Phaser.GameObjects.Text;
   logText: Phaser.GameObjects.Text;
@@ -220,7 +232,7 @@ export class RoomScene extends Phaser.Scene {
     this.continueButton('계속 탐색하기', () => this.backToFloor());
   }
 
-  // ---------- 전투 (게이지 전투, 부위 공격, 패링) ----------
+  // ---------- 전투 (리듬 전투, 부위 공격, 패링) ----------
 
   private startFight(kind: Fight['kind'], monster: Monster) {
     this.clear();
@@ -247,7 +259,7 @@ export class RoomScene extends Phaser.Scene {
     const live = this.ui(this.add.graphics());
     const intentText = this.ui(text(this, E_X, 302 - eh - 40, '', 15, COLORS.text, 0.5));
     const statusText = this.ui(text(this, E_X, 334, '', 12, '#8fc3e8', 0.5));
-    const logText = this.ui(text(this, CX, 374, '', 13, COLORS.dim, 0.5).setWordWrapWidth(900).setAlign('center'));
+    const logText = this.ui(text(this, 20, 64, '', 12, COLORS.dim).setWordWrapWidth(420));
     this.ui(text(this, E_X, 74, `${battle.e.name}${battle.e.smart ? ' · 영리함' : ''}`, 19, COLORS.text, 0.5));
     const menu = this.ui(this.add.container());
     this.fight = {
@@ -260,6 +272,8 @@ export class RoomScene extends Phaser.Scene {
       pBar,
       eBar,
       live,
+      comboText: this.ui(text(this, HIT_X + 10, PIPE_Y - 64, '', 14, '#ffd966', 0.5).setStroke('#000', 3)),
+      judgeText: this.ui(text(this, HIT_X + 10, PIPE_Y - 40, '', 15, '#fff', 0.5).setStroke('#000', 3)),
       intentText,
       statusText,
       logText,
@@ -268,11 +282,17 @@ export class RoomScene extends Phaser.Scene {
       menuFor: '',
       eBaseY: 302 - eh / 2,
       posed: false,
-      pStatus: this.ui(text(this, P_X, 334, '', 12, '#7fd18b', 0.5)),
+      pStatus: this.ui(text(this, P_X, 326, '', 12, '#8fc3e8', 0.5)),
       lastLogs: [kind === 'boss' ? `${monster.name}이(가) 나타났다! (공포 +2)` : `${battle.e.name}이(가) 나타났다!${elite ? ' (공포 +1)' : ''}`],
       ending: false,
     };
     this.input.keyboard?.on('keydown-SPACE', () => this.parry());
+    // 기본 공격: 노드에 맞춰 J / F / → (모바일 ▶ 버튼), 또는 파이프라인을 터치. 누르고 있어도 한 번만
+    this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (['KeyJ', 'KeyF', 'ArrowRight'].includes(e.code)) this.attack();
+    });
+    this.ui(this.add.zone(W / 2, PIPE_Y, W, 56).setInteractive().on('pointerdown', () => this.attack()));
     drawRunHud(this, this.hud, r);
     this.renderMenu();
   }
@@ -287,6 +307,12 @@ export class RoomScene extends Phaser.Scene {
     this.drawLive();
     const key = this.menuKey();
     if (key !== f.menuFor) this.renderMenu();
+  }
+
+  private attack() {
+    const f = this.fight;
+    if (!f || f.ending) return;
+    this.applyStep(pressAttack(f.battle, f.ctx));
   }
 
   private parry() {
@@ -316,9 +342,9 @@ export class RoomScene extends Phaser.Scene {
       if (u.item) r.consumables[u.item] = Math.max(0, r.consumables[u.item] - 1);
     }
     if (res.used.some((u) => u.mat)) {
-      // 던진 만큼 가벼워진다 → 게이지가 빨라질 수 있다
+      // 던진 만큼 가벼워진다 → 박자가 빨라질 수 있다
       f.ctx.gaugeMult = gaugeMult(totalWeight(r));
-      b.pRate = b.p.speed * BALANCE.combat.gaugePerSpeed * f.ctx.gaugeMult;
+      retempo(b, f.ctx.gaugeMult);
     }
     for (const lg of res.logs) this.showLog(lg);
     for (const d of res.discovered) {
@@ -350,10 +376,13 @@ export class RoomScene extends Phaser.Scene {
     const me = lg.actor === 'player';
     const actor = me ? f.pRect : f.eRect;
     const target = me ? f.eRect : f.pRect;
-    if (lg.kind === 'swing') {
-      // 내 공격이 나가기 시작 (이 사이에 적이 덤비면 [Space]로 취소하고 패링)
-      this.tweens.add({ targets: f.pRect, x: P_X - 14, duration: BALANCE.combat.actionTime * 700, yoyo: true });
-      return;
+    if (lg.judge) {
+      // 박자 판정: 판정 칸 옆에 크게
+      const J = { perfect: ['퍼펙트!', '#ffe08a'], good: ['굿', '#cfe6ff'], miss: [lg.text === '헛손질' ? '헛손질' : lg.text === '박자를 놓쳤다' ? '놓침' : '빈틈', '#ff6b6b'] }[lg.judge];
+      f.judgeText.setText(J[0]).setColor(J[1]).setAlpha(1).setScale(1.25);
+      this.tweens.killTweensOf(f.judgeText);
+      this.tweens.add({ targets: f.judgeText, scale: 1, alpha: 0, delay: 250, duration: 300 });
+      if (lg.judge === 'miss') return;
     }
     if (lg.kind === 'windup') {
       // 공격 시작: 눈이 번뜩인다
@@ -383,27 +412,40 @@ export class RoomScene extends Phaser.Scene {
       const tag = lg.reaction === 'weak' ? ' 약점!' : lg.reaction === 'hard' ? ' 단단함' : '';
       const toEnemy = hitTarget === f.eRect;
       floatText(this, hitTarget.x, hitTarget.y - hitTarget.height / 2, `-${lg.damage}${tag}`, toEnemy ? (lg.reaction === 'weak' ? '#ff9f43' : '#ffd966') : '#ff6b6b');
-    } else if (lg.kind !== 'cancel') {
+    } else {
       floatText(this, actor.x, actor.y - actor.height / 2 - 10, lg.text, '#8fc3e8', 14);
     }
+    if (lg.kind === 'beat') return; // 박자 공격은 기록에 안 쌓는다 (너무 많음)
     this.pushLog(`${me ? '나' : '적'}: ${lg.text}${lg.damage !== undefined ? ` ${lg.damage}` : ''}`);
   }
 
-  /** 게이지, 적 공격 예고 막대 (매 프레임) */
+  /** 파이프라인·노드·MP, 적 의도 (매 프레임) */
   private drawLive() {
     const f = this.fight!;
     const b = f.battle;
     const g = f.live;
     const c = BALANCE.combat;
     g.clear();
-    // 게이지
-    const gauge = (x: number, y: number, v: number, color: number) => {
-      g.fillStyle(0x000000).fillRect(x, y, 120, 10);
-      g.lineStyle(1, 0x555555).strokeRect(x, y, 120, 10);
-      g.fillStyle(color).fillRect(x + 1, y + 1, 118 * Phaser.Math.Clamp(v / 100, 0, 1), 8);
-    };
-    gauge(P_X - 60, 312, b.pGauge, b.freezeT > 0 ? 0x555566 : b.momentumT > 0 ? 0x7fd18b : b.pending ? 0xffd966 : 0x6fa8dc);
-    f.pStatus.setText(b.freezeT > 0 ? '빈틈 (게이지 멈춤)' : b.momentumT > 0 ? `기세 ${b.momentumT.toFixed(1)}초` : '');
+    // 파이프라인: 노드가 오른쪽 끝에서 판정 칸으로 온다
+    const rc = BALANCE.rhythm;
+    const span = PIPE_R - HIT_X;
+    g.fillStyle(0x0d0c12, 0.9).fillRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
+    g.lineStyle(2, 0x3a3448).strokeRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
+    const frozen = b.freezeT > 0;
+    g.lineStyle(3, frozen ? 0x664444 : b.momentumT > 0 ? 0x7fd18b : 0xe8c060).strokeCircle(HIT_X, PIPE_Y, 13);
+    const alpha = nodeAlpha(this.run.fear);
+    for (const n of b.nodes) {
+      if (n.done || n.hidden) continue;
+      const x = HIT_X + ((n.t - b.time) / rc.travelTime) * span;
+      if (x > PIPE_R - 6 || x < PIPE_L + 6) continue;
+      g.fillStyle(0xffffff, alpha).fillCircle(x, PIPE_Y, 9);
+    }
+    f.comboText.setText(b.combo >= 2 ? `콤보 ${b.combo} (×${comboMult(b.combo).toFixed(2)})` : '');
+    // MP
+    g.fillStyle(0x000000).fillRect(P_X - 60, 312, 120, 10);
+    g.lineStyle(1, 0x555555).strokeRect(P_X - 60, 312, 120, 10);
+    g.fillStyle(0x6fa8dc).fillRect(P_X - 59, 313, 118 * Phaser.Math.Clamp(b.mp / rc.mpMax, 0, 1), 8);
+    f.pStatus.setText(`MP ${Math.floor(b.mp)}${frozen ? ' · 빈틈 (공격 불가)' : b.momentumT > 0 ? ` · 기세 ${b.momentumT.toFixed(1)}초` : ''}`);
     // 적 게이지는 보이지 않는다. 공격은 몬스터의 준비 모션을 보고 읽는다
     this.poseEnemy();
 
@@ -490,10 +532,10 @@ export class RoomScene extends Phaser.Scene {
     const f = this.fight!;
     const b = f.battle;
     const r = this.run;
-    return JSON.stringify([f.sub, b.queued, b.revealed, f.ending, b.cooldowns, b.usesLeft, r.materials, r.consumables, r.fear >= BALANCE.fear.forgetPartsAt, Object.keys(b.seen).length]);
+    return JSON.stringify([f.sub, b.revealed, f.ending, f.skills.map((id) => canUseSkill(b, id)), b.usesLeft, r.materials, r.consumables, r.fear >= BALANCE.fear.forgetPartsAt, Object.keys(b.seen).length]);
   }
 
-  /** 부위 정보 + 행동 예약 메뉴 (시간은 멈추지 않는다) */
+  /** 부위 정보 + 스킬·행동 메뉴 (누르면 바로 나간다, 시간은 멈추지 않는다) */
   private renderMenu() {
     const f = this.fight!;
     const b = f.battle;
@@ -508,7 +550,7 @@ export class RoomScene extends Phaser.Scene {
     const known = { ...f.ctx.known, ...b.seen };
     const forgotten = partsForgotten(r.fear, knowsWeakness(f.ctx.known, m));
     const odds = partOdds(b, f.ctx);
-    add(text(this, 830, 110, '자동 공격이 노리는 곳', 13, COLORS.dim, 0.5));
+    add(text(this, 830, 110, '공격이 노리는 곳', 13, COLORS.dim, 0.5));
     m.parts.forEach((p, i) => {
       const shown = b.revealed ? known[p.id] : undefined;
       const y = 140 + i * 34;
@@ -525,36 +567,26 @@ export class RoomScene extends Phaser.Scene {
     add(text(this, 830, 140 + m.parts.length * 34, note, 11, forgotten && !b.revealed ? '#c08ae0' : COLORS.dim, 0.5).setAlign('center'));
     if (b.e.smart) add(text(this, 830, 166 + m.parts.length * 34, `영리한 적: 같은 부위 ${BALANCE.combat.enemyParryStreak}연타는 막는다`, 11, '#ff9f43', 0.5));
 
-    // 예약 상태
-    const qa = nextAction(b);
-    const qLabel = (a: PlayerAction) =>
-      a.type === 'skill' ? SKILLS[a.skill].name : a.type === 'look' ? '도감 보기' : a.type === 'throw' ? `${MATERIALS[a.mat].name} 던지기` : CONSUMABLE_LABEL[a.id];
-    add(
-      text(this, CX, 416, b.queued ? `예약: ${qLabel(b.queued)} (다음 게이지 때)` : `게이지가 차면 자동 공격: ${qLabel(qa)}  ·  [Space] 패링`, 13, b.queued ? '#ffd966' : COLORS.dim, 0.5),
-    );
+    add(text(this, CX, 416, '[J / F / →] 노드가 원에 닿을 때 공격  ·  [Space] 패링  ·  스킬은 MP만 있으면 아무 때나', 13, COLORS.dim, 0.5));
     if (f.sub === 'throw') return this.renderThrow(add);
     if (f.sub === 'item') return this.renderItems(add);
 
-    const isQ = (a: PlayerAction) => JSON.stringify(b.queued) === JSON.stringify(a);
     type Opt = { label: string; key: string; act: () => void; enabled?: boolean; color?: number; selected?: boolean };
     const opts: Opt[] = f.skills.map((id, i) => {
       const sk = SKILLS[id];
-      const cd = b.cooldowns[id] ?? 0;
       const uses = id in b.usesLeft ? ` (${b.usesLeft[id]}회)` : '';
-      const a: PlayerAction = { type: 'skill', skill: id };
       return {
-        label: `${sk.name}${uses}\n${cd > 0 ? `${cd}번 뒤 사용` : sk.desc}`,
+        label: `${sk.name}${uses} · MP ${skillMp(id)}\n${sk.desc}`,
         key: NUM_KEYS[i],
-        enabled: id in b.usesLeft ? b.usesLeft[id] > 0 : true,
-        selected: isQ(a),
-        act: () => this.reserve(a),
+        enabled: canUseSkill(b, id),
+        act: () => this.act({ type: 'skill', skill: id }),
       };
     });
-    opts.push({ label: '도감 보기\n부위 반응 확인', key: 'B', enabled: !b.revealed, color: 0x2a3a4a, selected: isQ({ type: 'look' }), act: () => this.reserve({ type: 'look' }) });
+    opts.push({ label: '도감 보기\n부위 반응 확인', key: 'B', enabled: !b.revealed, color: 0x2a3a4a, act: () => this.act({ type: 'look' }) });
     const hasMats = MAT_IDS.some((id) => (r.materials[id] ?? 0) > 0);
-    opts.push({ label: '재료 던지기\n가벼워짐·큰 피해', key: 'T', enabled: hasMats, color: 0x3a2f1f, selected: b.queued?.type === 'throw', act: () => ((f.sub = 'throw'), this.renderMenu()) });
+    opts.push({ label: '재료 던지기\n가벼워짐·큰 피해', key: 'T', enabled: hasMats, color: 0x3a2f1f, act: () => ((f.sub = 'throw'), this.renderMenu()) });
     const hasItems = r.consumables.potion + r.consumables.tonic > 0;
-    opts.push({ label: '소모품', key: 'C', enabled: hasItems, color: 0x2a3a2a, selected: b.queued?.type === 'item', act: () => ((f.sub = 'item'), this.renderMenu()) });
+    opts.push({ label: '소모품', key: 'C', enabled: hasItems, color: 0x2a3a2a, act: () => ((f.sub = 'item'), this.renderMenu()) });
     this.menuRow(add, opts);
   }
 
@@ -587,7 +619,7 @@ export class RoomScene extends Phaser.Scene {
       label: `${MATERIALS[id].name} ×${r.materials[id]}\n피해 ${throwDamage(id, r.floor)} · -${MATERIALS[id].weight}kg`,
       key: NUM_KEYS[i],
       color: 0x3a2f1f,
-      act: () => this.reserve({ type: 'throw', mat: id }),
+      act: () => this.act({ type: 'throw', mat: id }),
     }));
     opts.push({ label: '닫기', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) });
     this.menuRow(add, opts);
@@ -597,17 +629,17 @@ export class RoomScene extends Phaser.Scene {
     const f = this.fight!;
     const r = this.run;
     this.menuRow(add, [
-      { label: `${CONSUMABLE_LABEL.potion} ×${r.consumables.potion}\n체력 ${Math.round(BALANCE.shop.potion.heal * 100)}% 회복`, key: 'ONE', enabled: r.consumables.potion > 0, act: () => this.reserve({ type: 'item', id: 'potion' }) },
-      { label: `${CONSUMABLE_LABEL.tonic} ×${r.consumables.tonic}\n공포 -${BALANCE.shop.tonic.fear}`, key: 'TWO', enabled: r.consumables.tonic > 0, act: () => this.reserve({ type: 'item', id: 'tonic' }) },
+      { label: `${CONSUMABLE_LABEL.potion} ×${r.consumables.potion}\n체력 ${Math.round(BALANCE.shop.potion.heal * 100)}% 회복`, key: 'ONE', enabled: r.consumables.potion > 0, act: () => this.act({ type: 'item', id: 'potion' }) },
+      { label: `${CONSUMABLE_LABEL.tonic} ×${r.consumables.tonic}\n공포 -${BALANCE.shop.tonic.fear}`, key: 'TWO', enabled: r.consumables.tonic > 0, act: () => this.act({ type: 'item', id: 'tonic' }) },
       { label: '닫기', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) },
     ]);
   }
 
-  /** 다음 게이지 때 나갈 행동을 예약 (같은 것을 다시 누르면 취소) */
-  private reserve(action: PlayerAction) {
+  /** 스킬·도감·던지기·소모품: 바로 나간다 */
+  private act(action: PlayerAction) {
     const f = this.fight;
     if (!f || f.ending) return;
-    queueAction(f.battle, action);
+    this.applyStep(useAction(f.battle, action, f.ctx));
     f.sub = null;
     this.renderMenu();
   }

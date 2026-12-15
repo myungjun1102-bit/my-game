@@ -5,16 +5,18 @@ import { IntentKind, Monster, Part, Reaction, enemyBaseStats } from './monsters'
 import { Rng } from './rng';
 
 /**
- * 게이지 전투 (GAME_PLAN 5-3, 2026-12-11): 용사 혼자 vs 적 1마리.
- * - 용사와 적 모두 게이지가 차면 행동한다. 게이지 속도 = 속도 (무게 5kg마다 -10%).
- * - 용사도 자동 공격 (2026-12-11 사용자 변경). 단축키로 행동을 예약하면 다음 게이지 때 그게 나간다.
- *   예약할 수 있는 것: 기술 / 도감 보기 / 재료 던지기 / 소모품. 시간은 멈추지 않는다.
+ * 리듬 전투 (2026-12-15 사용자 변경): 용사 혼자 vs 적 1마리.
+ * - 화면 가로로 긴 파이프라인에 흰 노드가 오른쪽에서 왼쪽으로 박자마다 온다.
+ *   노드가 판정 칸에 닿을 때 공격 키 → 기본 공격 (정확=퍼펙트, 조금 어긋남=굿). 놓치면 빗나감만, 콤보가 끊긴다.
+ *   연속으로 맞히면 콤보 피해가 오른다. 맞힐 때마다 MP가 찬다.
+ * - 박자 빠르기(템포) = 속도. 무거우면 느려진다 (무게 5kg마다 -10%).
+ * - 스킬은 MP만 있으면 박자와 상관없이 바로 나간다 (엇박의 재미). 도감 보기·재료 던지기·소모품도 바로.
+ * - 적은 자기 리듬(게이지, 화면엔 안 보임)으로 공격한다 → 내 박자 기준으로 정박일 수도 엇박일 수도 있다.
+ *   준비 모션(몬스터마다 다름)을 보고 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소, 3초 기세(내 피해 +30%)·흐트러짐(적 느려짐).
+ *   너무 일찍 누르면 빈틈: 잠깐 공격을 못 하고, 그 사이 맞으면 피해 ×1.5.
  * - 때리는 부위는 무작위: 약점을 모르면 균등, 도감에 약점이 있으면 약점 60%, 도감 보기를 쓰면 80%.
- * - 적 공격은 준비 모션(몬스터마다 다른 모션·속도) 뒤에 들어온다. 화면에 타이밍 표시는 없다. 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소.
- *   너무 일찍 누르면 빈틈(피해 증가). 내 공격이 나가는 중에 누르면 공격을 취소하고 패링
- *   (취소한 공격은 사라지고, 패링에 성공하면 게이지 절반을 돌려받는다).
  * - 지능 높은 적(정예·보스 등)은 같은 부위를 연달아 노리면 막고 반격한다.
- * - 공포가 높으면 패링 창이 좁아지고, 적 의도가 ???로 가려진다.
+ * - 공포가 높으면 노드가 흐려지다 일부가 안 보이고, 패링 창이 좁아지고, 적 의도가 ???로 가려진다.
  */
 
 export const INTENT_LABEL: Record<IntentKind, string> = {
@@ -42,6 +44,17 @@ export type PlayerAction =
   | { type: 'throw'; mat: MatId }
   | { type: 'item'; id: 'potion' | 'tonic' };
 
+/** 박자 노드: 판정 칸에 닿는 시각 */
+export interface BeatNode {
+  t: number;
+  /** 공포 때문에 안 보이는 노드 (박자는 그대로 온다) */
+  hidden: boolean;
+  /** 판정 끝남 (맞힘 또는 놓침) */
+  done: boolean;
+}
+
+export type Judge = 'perfect' | 'good' | 'miss';
+
 export interface EnemyAttack {
   intent: IntentKind;
   hidden: boolean;
@@ -57,24 +70,24 @@ export interface Battle {
   floor: number;
   p: Stats & { maxHp: number };
   e: Enemy;
-  pGauge: number;
   eGauge: number;
-  pRate: number;
+  /** 박자 간격(초) = 템포 */
+  beat: number;
+  /** 다음 노드가 판정 칸에 닿는 시각 */
+  nextBeat: number;
+  /** 화면에 보이는 노드들 (지나간 것은 지운다) */
+  nodes: BeatNode[];
+  combo: number;
+  mp: number;
   /** 다음 적 공격 (머리 위에 보이는 의도) */
   intent: IntentKind;
   intentHidden: boolean;
-  /** 예약한 행동 (다음 게이지 때 나감). 없으면 기본 공격 */
-  queued: PlayerAction | null;
-  /** 기본 공격에 쓰는 기술 (무기 기술 순서대로, 쿨다운이면 다음 것) */
-  autoSkills: string[];
-  pending: { action: PlayerAction; t: number } | null;
   attack: EnemyAttack | null;
-  /** 패링 실패: 내 게이지가 멈춘 남은 시간, 이 시간 안에 맞으면 피해 ×1.5 (빈틈) */
+  /** 패링 실패: 공격을 못 하는 남은 시간, 이 시간 안에 맞으면 피해 ×1.5 (빈틈) */
   freezeT: number;
-  /** 패링 성공: 적 '흐트러짐'(게이지 느려짐), 내 '기세'(게이지 빨라짐) 남은 시간 */
+  /** 패링 성공: 적 '흐트러짐'(게이지 느려짐), 내 '기세'(피해 +30%) 남은 시간 */
   staggerT: number;
   momentumT: number;
-  cooldowns: Record<string, number>;
   usesLeft: Record<string, number>;
   smoke: boolean;
   /** 도감 보기를 썼다 → 기록된 부위 반응이 보인다 */
@@ -96,7 +109,9 @@ export interface BattleLog {
   damage?: number;
   part?: string;
   reaction?: Reaction;
-  kind?: 'parry' | 'miss' | 'enemyParry' | 'windup' | 'cancel' | 'swing';
+  kind?: 'parry' | 'miss' | 'enemyParry' | 'windup' | 'beat' | 'skill';
+  /** 박자 판정 (기본 공격) */
+  judge?: Judge;
 }
 
 export interface StepResult {
@@ -114,7 +129,7 @@ export interface BattleCtx {
   fear: number;
   /** 도감에 기록된 이 몬스터의 부위 반응 */
   known: Record<string, Reaction>;
-  /** 무게 → 게이지 배율 */
+  /** 무게 → 템포 배율 */
   gaugeMult: number;
 }
 
@@ -146,19 +161,18 @@ export function startBattle(
       slowed: false,
       weakened: false,
     },
-    pGauge: 0,
     eGauge: 0,
-    pRate: ps.speed * BALANCE.combat.gaugePerSpeed * ctx.gaugeMult,
+    beat: beatInterval(ps.speed, ctx.gaugeMult),
+    nextBeat: BALANCE.rhythm.firstBeat,
+    nodes: [],
+    combo: 0,
+    mp: BALANCE.rhythm.mpStart,
     intent: 'attack',
     intentHidden: false,
-    queued: null,
-    autoSkills: skills.filter((s) => SKILLS[s].kind === 'hit'),
-    pending: null,
     attack: null,
     freezeT: 0,
     staggerT: 0,
     momentumT: 0,
-    cooldowns: {},
     usesLeft,
     smoke: false,
     revealed: false,
@@ -195,10 +209,38 @@ export function enemyRate(b: Battle): number {
   return b.e.speed * c.gaugePerSpeed * (b.e.slowed ? c.slowMult : 1) * (b.staggerT > 0 ? 1 - c.staggerSlow : 1);
 }
 
+/** 박자 간격(초): 속도 10·가벼울 때 baseBeat. 느리거나 무거우면 길어진다 */
+export function beatInterval(speed: number, gaugeMult: number): number {
+  const r = BALANCE.rhythm;
+  return r.baseBeat * (r.refSpeed / Math.max(1, speed)) / gaugeMult;
+}
+
+export function skillMp(id: string): number {
+  return SKILLS[id].mp ?? 0;
+}
+
 export function canUseSkill(b: Battle, id: string): boolean {
-  if ((b.cooldowns[id] ?? 0) > 0) return false;
+  if (b.mp < skillMp(id)) return false;
   if (id in b.usesLeft && b.usesLeft[id] <= 0) return false;
   return true;
+}
+
+/** 공포가 높으면 노드가 안 보일 확률 */
+export function nodeHideChance(fear: number): number {
+  const r = BALANCE.rhythm;
+  return Math.min(r.hideMax, Math.max(0, (fear - r.hideFrom + 1) * r.hidePer));
+}
+
+/** 공포가 높으면 노드가 흐려진다 (화면용 투명도) */
+export function nodeAlpha(fear: number): number {
+  const r = BALANCE.rhythm;
+  return Math.max(r.fadeMin, 1 - Math.max(0, fear - r.fadeFrom + 1) * r.fadePer);
+}
+
+/** 콤보 피해 배율 */
+export function comboMult(combo: number): number {
+  const r = BALANCE.rhythm;
+  return 1 + Math.min(r.comboMax, combo * r.comboStep);
 }
 
 /** 공포 때문에 적의 다음 행동이 ???로 흐려질 확률 (약점을 아는 적이면 절반) */
@@ -263,21 +305,6 @@ function damagePlayer(b: Battle, d: number) {
   if (b.p.hp <= 0) b.over = 'lose';
 }
 
-/** 행동 예약 (같은 것을 다시 누르면 취소). 시간은 멈추지 않는다 */
-export function queueAction(b: Battle, action: PlayerAction | null): void {
-  if (b.over) return;
-  const same = action && b.queued && JSON.stringify(action) === JSON.stringify(b.queued);
-  b.queued = same ? null : action;
-}
-
-/** 다음에 나갈 행동: 예약(쓸 수 있으면) → 기본 공격 */
-export function nextAction(b: Battle): PlayerAction {
-  const q = b.queued;
-  if (q && (q.type !== 'skill' || canUseSkill(b, q.skill))) return q;
-  const auto = b.autoSkills.find((s) => canUseSkill(b, s)) ?? 'punch';
-  return { type: 'skill', skill: auto };
-}
-
 /** 지금 아는 약점 (도감 기록 + 이번 전투에서 맞힌 것). 공포로 지워졌으면 도감 보기 전엔 모름 */
 export function knownWeakPart(b: Battle, ctx: BattleCtx): string | null {
   const m = b.e.monster;
@@ -312,22 +339,62 @@ function pickPart(b: Battle, ctx: BattleCtx): Part {
   return b.e.monster.parts[b.e.monster.parts.length - 1];
 }
 
-function resolvePlayer(b: Battle, action: PlayerAction, ctx: BattleCtx, res: StepResult) {
+/** 부위 하나를 때린다 (기본 공격·스킬 공통). power = 공격력 배율 */
+function strike(b: Battle, ctx: BattleCtx, res: StepResult, name: string, power: number, hits: number, opts: { ignoreDef?: boolean; forceEffect?: PartEffect; judge?: Judge; kind?: BattleLog['kind'] }) {
+  const c = BALANCE.combat;
+  const logs = res.logs;
+  const parts = b.e.monster.parts;
+  const target: Part = pickPart(b, ctx);
+  const streak = b.lastPart === target.id ? b.sameStreak + 1 : 1;
+  if (b.e.smart && streak >= c.enemyParryStreak) {
+    // 지능 높은 적: 같은 부위 연타를 읽고 막는다
+    const d = Math.max(1, Math.round(b.e.atk * c.enemyParryCounter - b.p.def));
+    b.lastPart = null;
+    b.sameStreak = 0;
+    b.combo = 0;
+    logs.push({ actor: 'enemy', text: `${target.name}을(를) 또 노리자 막고 반격했다!`, damage: d, kind: 'enemyParry' });
+    damagePlayer(b, d);
+    return;
+  }
+  b.lastPart = target.id;
+  b.sameStreak = streak;
+  const boost = b.momentumT > 0 ? 1 + c.momentumBoost : 1;
+  let weakHit = false;
+  for (let i = 0; i < hits && !b.over; i++) {
+    const mult = c.reactionMult[target.reaction];
+    const d = Math.max(1, Math.round(b.p.atk * power * mult * boost - (opts.ignoreDef ? 0 : b.e.def)));
+    logs.push({ actor: 'player', text: `${name} → ${target.name}`, damage: d, part: target.id, reaction: target.reaction, judge: opts.judge, kind: opts.kind });
+    if (!(target.id in ctx.known) && !res.discovered.some((x) => x.part === target.id)) {
+      res.discovered.push({ part: target.id, reaction: target.reaction });
+    }
+    b.seen[target.id] = target.reaction;
+    if (target.reaction === 'weak') weakHit = true;
+    damageEnemy(b, d, target.id);
+    if (!b.over) applyEffect(b, opts.forceEffect ?? target.effect, logs);
+  }
+  if (weakHit) res.fearDelta -= BALANCE.fear.weakHitReduce;
+  void parts;
+}
+
+/** 스킬·도감 보기·재료 던지기·소모품: 박자와 상관없이 바로 나간다. 못 쓰면 아무 일도 없다 */
+export function useAction(b: Battle, action: PlayerAction, ctx: BattleCtx): StepResult {
+  const res = emptyResult();
+  if (b.over) return res;
   const logs = res.logs;
   const c = BALANCE.combat;
-  for (const k of Object.keys(b.cooldowns)) b.cooldowns[k] = Math.max(0, b.cooldowns[k] - 1);
 
   if (action.type === 'look') {
+    if (b.revealed) return res;
     b.revealed = true;
     logs.push({ actor: 'player', text: '도감을 펼쳐 기록을 떠올렸다' });
-    return;
+    return res;
   }
   if (action.type === 'throw') {
     const d = throwDamage(action.mat, b.floor);
     res.used.push({ mat: action.mat });
-    logs.push({ actor: 'player', text: `${MATERIALS[action.mat].name}을(를) 던졌다`, damage: d });
+    logs.push({ actor: 'player', text: `${MATERIALS[action.mat].name}을(를) 던졌다`, damage: d, kind: 'skill' });
     damageEnemy(b, d, null);
-    return;
+    return res;
   }
   if (action.type === 'item') {
     res.used.push({ item: action.id });
@@ -339,59 +406,31 @@ function resolvePlayer(b: Battle, action: PlayerAction, ctx: BattleCtx, res: Ste
       res.fearDelta -= BALANCE.shop.tonic.fear;
       logs.push({ actor: 'player', text: `진정제: 공포 -${BALANCE.shop.tonic.fear}` });
     }
-    return;
+    return res;
   }
 
+  if (!canUseSkill(b, action.skill)) return res;
   const sk: Skill = SKILLS[action.skill];
-  if (sk.cooldown) b.cooldowns[sk.id] = sk.cooldown + 1;
+  b.mp -= skillMp(sk.id);
   if (sk.id in b.usesLeft) b.usesLeft[sk.id] -= 1;
 
   if (sk.kind === 'heal') {
     const h = Math.round(b.p.maxHp * (sk.power ?? 0));
     b.p.hp = Math.min(b.p.maxHp, b.p.hp + h);
-    logs.push({ actor: 'player', text: `${sk.name}: 체력 +${h}` });
-    return;
+    logs.push({ actor: 'player', text: `${sk.name}: 체력 +${h}`, kind: 'skill' });
+    return res;
   }
   if (sk.kind === 'calm') {
     res.fearDelta -= sk.power ?? 0;
-    logs.push({ actor: 'player', text: `${sk.name}: 공포 -${sk.power}` });
-    return;
+    logs.push({ actor: 'player', text: `${sk.name}: 공포 -${sk.power}`, kind: 'skill' });
+    return res;
   }
   if (sk.kind === 'smoke') {
     b.smoke = true;
-    logs.push({ actor: 'player', text: '연막을 피웠다' });
-    return;
+    logs.push({ actor: 'player', text: '연막을 피웠다', kind: 'skill' });
+    return res;
   }
-
-  // 부위 공격 (hit, stun)
-  const parts = b.e.monster.parts;
-  const target: Part = parts.length ? pickPart(b, ctx) : parts[0];
-  const streak = b.lastPart === target.id ? b.sameStreak + 1 : 1;
-  if (b.e.smart && streak >= BALANCE.combat.enemyParryStreak) {
-    // 지능 높은 적: 같은 부위 연타를 읽고 막는다
-    const d = Math.max(1, Math.round(b.e.atk * c.enemyParryCounter - b.p.def));
-    b.lastPart = null;
-    b.sameStreak = 0;
-    logs.push({ actor: 'enemy', text: `${target.name}을(를) 또 노리자 막고 반격했다!`, damage: d, kind: 'enemyParry' });
-    damagePlayer(b, d);
-    return;
-  }
-  b.lastPart = target.id;
-  b.sameStreak = streak;
-  let weakHit = false;
-  for (let i = 0; i < (sk.hits ?? 1) && !b.over; i++) {
-    const mult = c.reactionMult[target.reaction];
-    const d = Math.max(1, Math.round(b.p.atk * (sk.power ?? 1) * mult - (sk.ignoreDef ? 0 : b.e.def)));
-    logs.push({ actor: 'player', text: `${sk.name} → ${target.name}`, damage: d, part: target.id, reaction: target.reaction });
-    if (!(target.id in ctx.known) && !res.discovered.some((x) => x.part === target.id)) {
-      res.discovered.push({ part: target.id, reaction: target.reaction });
-    }
-    b.seen[target.id] = target.reaction;
-    if (target.reaction === 'weak') weakHit = true;
-    damageEnemy(b, d, target.id);
-    if (!b.over) applyEffect(b, sk.forceEffect ?? target.effect, logs);
-  }
-  if (weakHit) res.fearDelta -= BALANCE.fear.weakHitReduce;
+  strike(b, ctx, res, sk.name, sk.power ?? 1, sk.hits ?? 1, { ignoreDef: sk.ignoreDef, forceEffect: sk.forceEffect, kind: 'skill' });
   if (sk.kind === 'stun' && !b.over) {
     b.eGauge = Math.max(-c.stunGauge, b.eGauge - c.stunGauge);
     if (b.attack) {
@@ -400,6 +439,34 @@ function resolvePlayer(b: Battle, action: PlayerAction, ctx: BattleCtx, res: Ste
       logs.push({ actor: 'player', text: '견제로 적의 공격을 끊었다' });
     } else logs.push({ actor: 'player', text: '적이 움찔했다' });
   }
+  return res;
+}
+
+/**
+ * 공격 키: 판정 칸에 가장 가까운 노드로 판정한다.
+ * 창 안이면 기본 공격 (퍼펙트/굿), 콤보 +1, MP 충전. 창 밖이면 헛손질 (콤보 끊김, 가까이 오던 노드도 날아감).
+ * 빈틈(패링 실패) 동안은 공격이 안 나간다.
+ */
+export function pressAttack(b: Battle, ctx: BattleCtx): StepResult {
+  const r = BALANCE.rhythm;
+  const res = emptyResult();
+  if (b.over) return res;
+  const near = b.nodes.filter((n) => !n.done).sort((x, y) => Math.abs(x.t - b.time) - Math.abs(y.t - b.time))[0];
+  const off = near ? Math.abs(near.t - b.time) : Infinity;
+  if (b.freezeT > 0 || off > r.goodWindow) {
+    // 헛손질: 너무 이르면 다가오던 노드도 놓친 것으로 (연타 방지)
+    if (near && off <= r.goodWindow * 2) near.done = true;
+    b.combo = 0;
+    res.logs.push({ actor: 'player', text: b.freezeT > 0 ? '빈틈이라 손이 안 나간다' : '헛손질', judge: 'miss', kind: 'beat' });
+    return res;
+  }
+  near.done = true;
+  const judge: Judge = off <= r.perfectWindow ? 'perfect' : 'good';
+  const power = r.basicPower * (judge === 'perfect' ? r.perfectMult : 1) * comboMult(b.combo);
+  b.combo += 1;
+  b.mp = Math.min(r.mpMax, b.mp + (judge === 'perfect' ? r.mpPerfect : r.mpGood));
+  strike(b, ctx, res, judge === 'perfect' ? '퍼펙트' : '공격', power, 1, { judge, kind: 'beat' });
+  return res;
 }
 
 function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResult) {
@@ -436,7 +503,7 @@ function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResu
   damagePlayer(b, d);
 }
 
-/** 시간을 dt초 흘린다. 행동을 고르는 중이면 아무것도 안 한다 */
+/** 시간을 dt초 흘린다 */
 export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   const res = emptyResult();
   if (b.over) return res;
@@ -445,26 +512,20 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   b.staggerT = Math.max(0, b.staggerT - dt);
   b.momentumT = Math.max(0, b.momentumT - dt);
 
-  // 내 행동
-  if (b.pending) {
-    b.pending.t -= dt;
-    if (b.pending.t <= 0) {
-      const act = b.pending.action;
-      b.pending = null;
-      b.pGauge = 0;
-      resolvePlayer(b, act, ctx, res);
-      if (b.over) return res;
-    }
-  } else {
-    b.pGauge = Math.min(100, b.pGauge + playerRate(b) * dt);
-    if (b.pGauge >= 100) {
-      // 게이지가 차면 자동으로 공격 (예약한 행동이 있으면 그것)
-      const action = nextAction(b);
-      if (b.queued === action) b.queued = null;
-      b.pending = { action, t: action.type === 'look' ? 0.15 : BALANCE.combat.actionTime };
-      if (action.type === 'skill' && SKILLS[action.skill].kind === 'hit') res.logs.push({ actor: 'player', text: '', kind: 'swing' });
+  // 박자: 노드를 미리 만들어 두고(오른쪽 끝에서 나타남), 판정 창을 지난 노드는 놓친 것
+  const r = BALANCE.rhythm;
+  while (b.nextBeat <= b.time + r.travelTime) {
+    b.nodes.push({ t: b.nextBeat, hidden: ctx.rng() < nodeHideChance(ctx.fear), done: false });
+    b.nextBeat += b.beat;
+  }
+  for (const n of b.nodes) {
+    if (!n.done && b.time > n.t + r.goodWindow) {
+      n.done = true;
+      if (b.combo > 0) res.logs.push({ actor: 'player', text: '박자를 놓쳤다', judge: 'miss', kind: 'beat' });
+      b.combo = 0;
     }
   }
+  b.nodes = b.nodes.filter((n) => b.time < n.t + 0.4);
 
   // 적 행동
   if (b.attack) {
@@ -491,31 +552,23 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
 }
 
 /**
- * 패링 키.
- * - 성공(맞기 직전 창 안): 피해 0, 반격, 적 게이지 감소, 3초 동안 적 '흐트러짐'(게이지 -30%) + 내 '기세'(게이지 +30%).
+ * 패링 키 (박자와 상관없음: 적은 자기 리듬으로 온다).
+ * - 성공(맞기 직전 창 안): 피해 0, 반격, 적 게이지 감소, MP 충전, 3초 동안 적 '흐트러짐'(게이지 -30%) + 내 '기세'(피해 +30%).
  *   연속 성공하면 3초가 다시 갱신된다 (중첩 없음).
- * - 실패(창 밖, 공격이 없을 때 포함): 내 게이지가 0.6초 멈추고, 그 안에 맞으면 피해 ×1.5. 연타하면 계속 멈춘다.
- * - 내 공격이 나가는 중에 적 공격이 오고 있으면 공격을 취소하고 패링한다 (성공하면 게이지 절반 회복).
+ * - 실패(창 밖, 공격이 없을 때 포함): 0.6초 빈틈 → 공격이 안 나가고, 그 안에 맞으면 피해 ×1.5.
  */
 export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   const c = BALANCE.combat;
   const res = emptyResult();
   if (b.over) return res;
-  const canceled = !!b.pending && !!b.attack;
-  if (canceled) {
-    // 공격을 취소하고 패링: 취소한 공격은 사라지고 게이지는 쓴 것으로 친다
-    b.pending = null;
-    b.pGauge = 0;
-    res.logs.push({ actor: 'player', text: '공격을 멈추고 막는다', kind: 'cancel' });
-  }
   if (b.attack && b.attack.t <= parryWindow(ctx.fear)) {
     b.attack = null;
     const d = Math.max(1, Math.round(b.p.atk * c.parryCounter));
     b.eGauge = Math.max(-c.parryEnemyGauge, b.eGauge - c.parryEnemyGauge);
-    if (canceled) b.pGauge = c.parryRefund;
     b.staggerT = c.parryBuffTime;
     b.momentumT = c.parryBuffTime;
-    res.logs.push({ actor: 'player', text: canceled ? '패링! 반격 (게이지 절반 회복)' : '패링! 반격', damage: d, kind: 'parry' });
+    b.mp = Math.min(BALANCE.rhythm.mpMax, b.mp + BALANCE.rhythm.mpParry);
+    res.logs.push({ actor: 'player', text: '패링! 반격', damage: d, kind: 'parry' });
     damageEnemy(b, d, null);
     nextIntent(b, ctx);
   } else {
@@ -525,26 +578,36 @@ export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   return res;
 }
 
-/** 내 게이지 속도: 기세 +30%, 패링 실패로 멈춤 */
-export function playerRate(b: Battle): number {
-  if (b.freezeT > 0) return 0;
-  return b.pRate * (b.momentumT > 0 ? 1 + BALANCE.combat.momentumBoost : 1);
+/** 무게가 바뀌면(재료를 던지면) 템포를 다시 잰다 */
+export function retempo(b: Battle, gaugeMult: number): void {
+  b.beat = beatInterval(b.p.speed, gaugeMult);
 }
 
 /**
- * 끝까지 돌린다 (밸런스 시뮬레이션용). 자동 공격 그대로, 예약 없음.
- * parryRate: 적 공격을 패링에 성공하는 비율 (0이면 패링 안 함)
+ * 끝까지 돌린다 (밸런스 시뮬레이션용).
+ * parryRate: 적 공격을 패링에 성공하는 비율, hitRate: 노드를 맞히는 비율(그중 절반 퍼펙트). MP가 차면 첫 스킬을 쓴다.
  */
-export function autoBattle(b: Battle, _skills: string[], ctx: BattleCtx, parryRate = 0): Battle {
+export function autoBattle(b: Battle, skills: string[], ctx: BattleCtx, parryRate = 0, hitRate = 0.85): Battle {
   let willParry = false;
+  const hitSkill = skills.find((s) => SKILLS[s].kind === 'hit' || SKILLS[s].kind === 'stun');
   while (!b.over && b.time < 600) {
     const had = !!b.attack;
-    tick(b, 0.05, ctx);
+    tick(b, 0.02, ctx);
     if (!had && b.attack) willParry = ctx.rng() < parryRate;
     if (b.attack && willParry && b.attack.t <= parryWindow(ctx.fear) * 0.8) {
       pressParry(b, ctx);
       willParry = false;
     }
+    const n = b.nodes.find((x) => !x.done && Math.abs(x.t - b.time) <= 0.011);
+    if (n) {
+      if (ctx.rng() < hitRate) {
+        const save = b.time;
+        b.time = ctx.rng() < 0.5 ? n.t : n.t + BALANCE.rhythm.perfectWindow + 0.01;
+        pressAttack(b, ctx);
+        b.time = save;
+      } else n.done = true;
+    }
+    if (hitSkill && canUseSkill(b, hitSkill)) useAction(b, { type: 'skill', skill: hitSkill }, ctx);
   }
   return b;
 }

@@ -78,7 +78,7 @@ export function totalWeight(run: RunState): number {
   return Math.max(0, Math.round(w * 10) / 10);
 }
 
-/** 무게 5kg마다 게이지 -10% */
+/** 무게 5kg마다 게이지·박자 -10% */
 export function gaugeMult(weight: number): number {
   const c = BALANCE.combat;
   return Math.max(c.minGaugeMult, 1 - Math.floor(weight / c.weightStep) * c.weightSlow);

@@ -43,25 +43,25 @@ export interface Skill {
   ignoreDef?: boolean;
   /** 어느 부위를 때려도 이 효과를 준다 */
   forceEffect?: PartEffect;
-  /** 쓴 뒤 다시 쓰기까지 내 행동 횟수 */
-  cooldown?: number;
+  /** 쓰는 데 드는 MP (리듬 전투: MP만 있으면 박자와 상관없이 바로 나감) */
+  mp?: number;
   /** 한 전투에 쓸 수 있는 횟수 */
   uses?: number;
 }
 
 export const SKILLS: Record<string, Skill> = {
-  punch: { id: 'punch', name: '주먹', desc: '피해 0.6배', kind: 'hit', power: 0.6 },
-  stab2: { id: 'stab2', name: '연속 찌르기', desc: '0.6배 × 2번', kind: 'hit', power: 0.6, hits: 2 },
-  precise: { id: 'precise', name: '정밀 찌르기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },
-  slash: { id: 'slash', name: '베기', desc: '피해 1배', kind: 'hit', power: 1 },
-  thrust: { id: 'thrust', name: '찌르기', desc: '1.5배 · 다음 1번 쉼', kind: 'hit', power: 1.5, cooldown: 1 },
-  pierce: { id: 'pierce', name: '꿰뚫기', desc: '1.2배 · 방어 무시', kind: 'hit', power: 1.2, ignoreDef: true },
-  check: { id: 'check', name: '견제', desc: '0.6배 · 적 게이지 -50, 예고 공격 취소', kind: 'stun', power: 0.6, cooldown: 3 },
-  smash: { id: 'smash', name: '내려치기', desc: '피해 1.7배', kind: 'hit', power: 1.7 },
-  legbreak: { id: 'legbreak', name: '다리 부수기', desc: '1배 · 어디든 느려짐', kind: 'hit', power: 1, forceEffect: 'slow', cooldown: 2 },
-  potion: { id: 'potion', name: '성수 마시기', desc: '체력 30% 회복 · 전투당 1번', kind: 'heal', power: 0.3, uses: 1 },
-  calm: { id: 'calm', name: '마음 가다듬기', desc: '공포 -2 · 전투당 1번', kind: 'calm', power: 2, uses: 1 },
-  smoke: { id: 'smoke', name: '연막', desc: '적의 다음 공격을 피함 · 3번 쉼', kind: 'smoke', cooldown: 3 },
+  punch: { id: 'punch', name: '주먹', desc: '피해 0.6배', kind: 'hit', power: 0.6, mp: 15 },
+  stab2: { id: 'stab2', name: '연속 찌르기', desc: '0.8배 × 2번', kind: 'hit', power: 0.8, hits: 2, mp: 30 },
+  precise: { id: 'precise', name: '정밀 찌르기', desc: '1.4배 · 방어 무시', kind: 'hit', power: 1.4, ignoreDef: true, mp: 30 },
+  slash: { id: 'slash', name: '베기', desc: '피해 1.2배', kind: 'hit', power: 1.2, mp: 25 },
+  thrust: { id: 'thrust', name: '찌르기', desc: '피해 2배', kind: 'hit', power: 2, mp: 45 },
+  pierce: { id: 'pierce', name: '꿰뚫기', desc: '1.4배 · 방어 무시', kind: 'hit', power: 1.4, ignoreDef: true, mp: 30 },
+  check: { id: 'check', name: '견제', desc: '0.6배 · 적 공격 끊기', kind: 'stun', power: 0.6, mp: 40 },
+  smash: { id: 'smash', name: '내려치기', desc: '피해 1.8배', kind: 'hit', power: 1.8, mp: 35 },
+  legbreak: { id: 'legbreak', name: '다리 부수기', desc: '1배 · 어디든 느려짐', kind: 'hit', power: 1, forceEffect: 'slow', mp: 35 },
+  potion: { id: 'potion', name: '성수 마시기', desc: '체력 30% 회복 · 전투당 1번', kind: 'heal', power: 0.3, uses: 1, mp: 40 },
+  calm: { id: 'calm', name: '마음 가다듬기', desc: '공포 -2 · 전투당 1번', kind: 'calm', power: 2, uses: 1, mp: 30 },
+  smoke: { id: 'smoke', name: '연막', desc: '적의 다음 공격을 피함', kind: 'smoke', mp: 50 },
 };
 
 // ---------- 장비 ----------

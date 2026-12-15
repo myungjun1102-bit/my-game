@@ -3,10 +3,14 @@ import { BALANCE } from '../src/balance';
 import {
   autoBattle,
   BattleCtx,
+  beatInterval,
   canUseSkill,
-  nextAction,
+  comboMult,
+  nodeAlpha,
+  nodeHideChance,
   partOdds,
-  queueAction,
+  pressAttack,
+  useAction,
   intentHideChance,
   parryWindow,
   partsForgotten,
@@ -73,29 +77,82 @@ describe('player', () => {
   });
 });
 
-describe('gauge battle', () => {
+describe('rhythm battle', () => {
   const ps = { hp: 100, atk: 10, def: 0, speed: 10 };
   const runUntil = (b: ReturnType<typeof startBattle>, c: BattleCtx, cond: () => boolean) => {
     for (let i = 0; i < 2000 && !cond(); i++) tick(b, 0.02, c);
   };
+  /** 다음 노드가 판정 칸에 닿는 순간까지 시간을 보낸다 (+off초) */
+  const toNode = (b: ReturnType<typeof startBattle>, c: BattleCtx, off = 0) => {
+    runUntil(b, c, () => b.nodes.some((n) => !n.done));
+    const n = b.nodes.find((x) => !x.done)!;
+    tick(b, n.t + off - b.time, c);
+  };
 
-  it('the hero attacks automatically when the gauge fills; a reservation goes out instead', () => {
+  it('nodes come on the beat; tempo follows speed and weight', () => {
+    expect(beatInterval(10, 1)).toBeCloseTo(BALANCE.rhythm.baseBeat);
+    expect(beatInterval(10, 0.5)).toBeCloseTo(BALANCE.rhythm.baseBeat * 2);
+    expect(beatInterval(5, 1)).toBeCloseTo(BALANCE.rhythm.baseBeat * 2);
     const c = ctx();
-    const b = startBattle(ps, 100, soldier, 1, false, ['slash', 'thrust'], c);
-    expect(nextAction(b)).toEqual({ type: 'skill', skill: 'slash' });
-    queueAction(b, { type: 'skill', skill: 'thrust' });
-    runUntil(b, c, () => !!b.pending);
-    expect(b.pending!.action).toEqual({ type: 'skill', skill: 'thrust' });
-    expect(b.queued).toBeNull();
-    const hp0 = b.e.hp;
-    runUntil(b, c, () => b.e.hp < hp0);
-    expect(b.e.hp).toBeLessThan(hp0);
-    queueAction(b, { type: 'look' });
-    queueAction(b, { type: 'look' });
-    expect(b.queued).toBeNull();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    tick(b, 0.7, c);
+    const ts = b.nodes.map((n) => n.t);
+    expect(ts[0]).toBeCloseTo(BALANCE.rhythm.firstBeat);
+    expect(ts[1] - ts[0]).toBeCloseTo(b.beat);
   });
 
-  it('auto attack aims: even when unknown, 60% weak when recorded, 80% after looking', () => {
+  it('hitting a node attacks: perfect > good, combo grows and fills MP', () => {
+    const c = ctx({ rng: () => 0.99 });
+    const b = startBattle({ ...ps, speed: 1 }, 100, soldier, 1, false, [], c);
+    b.e.def = 0;
+    toNode(b, c);
+    const hp0 = b.e.hp;
+    const r1 = pressAttack(b, c);
+    expect(r1.logs[0].judge).toBe('perfect');
+    expect(b.combo).toBe(1);
+    expect(b.mp).toBe(BALANCE.rhythm.mpStart + BALANCE.rhythm.mpPerfect);
+    const perfectDmg = hp0 - b.e.hp;
+    toNode(b, c, BALANCE.rhythm.goodWindow - 0.01);
+    const hp1 = b.e.hp;
+    expect(pressAttack(b, c).logs[0].judge).toBe('good');
+    expect(hp1 - b.e.hp).toBeLessThan(perfectDmg + 1);
+    expect(b.combo).toBe(2);
+    expect(comboMult(100)).toBe(1 + BALANCE.rhythm.comboMax);
+  });
+
+  it('pressing off-beat whiffs and breaks the combo; a missed node breaks it too', () => {
+    const c = ctx();
+    const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
+    toNode(b, c);
+    pressAttack(b, c);
+    expect(b.combo).toBe(1);
+    tick(b, b.beat / 2 - 0.01, c);
+    const hp = b.e.hp;
+    expect(pressAttack(b, c).logs[0].judge).toBe('miss');
+    expect(b.e.hp).toBe(hp);
+    expect(b.combo).toBe(0);
+    toNode(b, c);
+    pressAttack(b, c);
+    expect(b.combo).toBe(1);
+    tick(b, b.beat + BALANCE.rhythm.goodWindow + 0.02, c);
+    expect(b.combo).toBe(0);
+  });
+
+  it('skills fire right away whenever there is MP, off the beat', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, soldier, 1, false, ['slash', 'thrust'], c);
+    b.mp = 30;
+    expect(canUseSkill(b, 'thrust')).toBe(false);
+    const hp = b.e.hp;
+    useAction(b, { type: 'skill', skill: 'slash' }, c);
+    expect(b.e.hp).toBeLessThan(hp);
+    expect(b.mp).toBe(5);
+    const hp2 = b.e.hp;
+    useAction(b, { type: 'skill', skill: 'slash' }, c);
+    expect(b.e.hp).toBe(hp2);
+  });
+
+  it('aim: even when unknown, 60% weak when recorded, 80% after looking', () => {
     const b = startBattle(ps, 100, rat, 1, false, [], ctx());
     expect(partOdds(b, ctx()).head).toBeCloseTo(1 / 3);
     expect(partOdds(b, ctx({ known: { head: 'weak' } })).head).toBeCloseTo(0.6);
@@ -105,12 +162,11 @@ describe('gauge battle', () => {
   it('weak hit is recorded and lowers fear', () => {
     const c = ctx({ rng: () => 0 });
     const b = startBattle(ps, 100, rat, 1, false, [], c);
-    b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0 };
-    const res = tick(b, 0.01, c);
+    const res = useAction(b, { type: 'skill', skill: 'punch' }, c);
     expect(res.discovered).toEqual([{ part: 'head', reaction: 'weak' }]);
     expect(res.fearDelta).toBe(-BALANCE.fear.weakHitReduce);
   });
-  it('parry in the window: no damage, counter, enemy gauge pushed back', () => {
+  it('parry in the window: no damage, counter, enemy gauge pushed back, MP', () => {
     const c = ctx();
     const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
@@ -118,6 +174,7 @@ describe('gauge battle', () => {
     runUntil(b, c, () => !!b.attack);
     runUntil(b, c, () => b.attack!.t <= parryWindow(0) / 2);
     const eHp = b.e.hp;
+    const mp = b.mp;
     const res = pressParry(b, c);
     expect(res.logs.some((l) => l.kind === 'parry')).toBe(true);
     expect(b.freezeT).toBe(0);
@@ -125,41 +182,39 @@ describe('gauge battle', () => {
     expect(b.e.hp).toBeLessThan(eHp);
     expect(b.p.hp).toBe(100);
     expect(b.eGauge).toBeLessThan(0);
+    expect(b.mp).toBe(mp + BALANCE.rhythm.mpParry);
   });
 
-  it('a missed parry freezes my gauge and opens me up (x1.5) if hit meanwhile', () => {
+  it('a missed parry opens me up: no attacks, and x1.5 if hit meanwhile', () => {
     const c = ctx();
     const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    b.pGauge = 10;
-    const res = pressParry(b, c);
-    expect(res.logs[0].kind).toBe('miss');
-    tick(b, 0.3, c);
-    expect(b.pGauge).toBe(10);
+    toNode(b, c, -0.2);
+    expect(pressParry(b, c).logs[0].kind).toBe('miss');
+    tick(b, 0.2, c);
+    const hp = b.e.hp;
+    expect(pressAttack(b, c).logs[0].judge).toBe('miss');
+    expect(b.e.hp).toBe(hp);
     b.attack = { intent: 'attack', hidden: false, t: 0.01, total: 1, early: false };
     tick(b, 0.05, c);
     expect(100 - b.p.hp).toBe(Math.round(Math.max(1, Math.round(b.e.atk)) * BALANCE.combat.earlyMult));
   });
 
-  it('a successful parry staggers the enemy and gives me momentum', () => {
+  it('a successful parry staggers the enemy and gives me momentum (+damage)', () => {
     const c = ctx();
-    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    const b = startBattle(ps, 100, soldier, 1, false, [], c);
+    b.e.def = 0;
+    b.mp = 100;
+    useAction(b, { type: 'skill', skill: 'punch' }, c);
+    const plain = b.e.maxHp - b.e.hp;
     b.attack = { intent: 'attack', hidden: false, t: 0.05, total: 1, early: false };
     pressParry(b, c);
     expect(b.staggerT).toBe(BALANCE.combat.parryBuffTime);
     expect(b.momentumT).toBe(BALANCE.combat.parryBuffTime);
-  });
-
-  it('parrying while my attack is winding up cancels it; success refunds half the gauge', () => {
-    const c = ctx();
-    const b = startBattle(ps, 100, rat, 1, false, [], c);
-    b.intent = 'attack';
-    b.attack = { intent: 'attack', hidden: false, t: 0.05, total: 1, early: false };
-    b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0.3 };
-    b.pGauge = 100;
-    pressParry(b, c);
-    expect(b.pending).toBeNull();
-    expect(b.pGauge).toBe(BALANCE.combat.parryRefund);
+    const hp = b.e.hp;
+    b.lastPart = null;
+    useAction(b, { type: 'skill', skill: 'punch' }, c);
+    expect(hp - b.e.hp).toBeGreaterThan(plain);
   });
 
   it('smart enemies parry the same part hit three times in a row', () => {
@@ -167,8 +222,8 @@ describe('gauge battle', () => {
     const b = startBattle(ps, 100, doctor, 1, false, [], c);
     const hit = () => {
       b.attack = null;
-      b.pending = { action: { type: 'skill', skill: 'punch' }, t: 0 };
-      return tick(b, 0.01, c);
+      b.mp = 100;
+      return useAction(b, { type: 'skill', skill: 'punch' }, c);
     };
     hit();
     hit();
@@ -180,19 +235,16 @@ describe('gauge battle', () => {
   it('look reveals; tear costs canopy durability', () => {
     const c = ctx();
     const b = startBattle(ps, 100, rat, 1, false, [], c);
-    b.pending = { action: { type: 'look' }, t: 0 };
-    tick(b, 0.01, c);
+    useAction(b, { type: 'look' }, c);
     expect(b.revealed).toBe(true);
     b.attack = { intent: 'tear', hidden: false, t: 0.01, total: 1, early: false };
     expect(tick(b, 0.05, c).canopyDelta).toBe(-1);
   });
-  it('cooldowns count my actions; auto attack falls back to the next skill', () => {
-    const c = ctx();
-    const b = startBattle(ps, 100, soldier, 1, false, ['thrust', 'slash'], c);
-    b.pending = { action: { type: 'skill', skill: 'thrust' }, t: 0 };
-    tick(b, 0.01, c);
-    expect(canUseSkill(b, 'thrust')).toBe(false);
-    expect(nextAction(b)).toEqual({ type: 'skill', skill: 'slash' });
+  it('fear fades nodes and then hides some', () => {
+    expect(nodeAlpha(0)).toBe(1);
+    expect(nodeAlpha(10)).toBeLessThan(0.6);
+    expect(nodeHideChance(5)).toBe(0);
+    expect(nodeHideChance(10)).toBeGreaterThan(0.3);
   });
   it('fear narrows the parry window, hides intents, can blank out the bestiary', () => {
     expect(parryWindow(10)).toBeLessThan(parryWindow(0));
