@@ -94,6 +94,8 @@ interface Fight {
   /** 매 프레임 다시 그리는 것 (파이프라인·노드·MP) */
   live: Phaser.GameObjects.Graphics;
   comboText: Phaser.GameObjects.Text;
+  /** 리듬이 멈춰 있을 때 파이프라인 위 안내 */
+  idleText: Phaser.GameObjects.Text;
   judgeText: Phaser.GameObjects.Text;
   intentText: Phaser.GameObjects.Text;
   statusText: Phaser.GameObjects.Text;
@@ -273,6 +275,7 @@ export class RoomScene extends Phaser.Scene {
       pBar,
       eBar,
       live,
+      idleText: this.ui(text(this, CX, PIPE_Y, '공격 키를 누르면 그 순간부터 리듬이 시작된다', 13, COLORS.dim, 0.5).setOrigin(0.5)),
       comboText: this.ui(text(this, HIT_X + 10, PIPE_Y - 64, '', 14, '#ffd966', 0.5).setStroke('#000', 3)),
       judgeText: this.ui(text(this, HIT_X + 10, PIPE_Y - 40, '', 15, '#fff', 0.5).setStroke('#000', 3)),
       intentText,
@@ -383,11 +386,24 @@ export class RoomScene extends Phaser.Scene {
     const target = me ? f.eRect : f.pRect;
     if (lg.judge) {
       // 박자 판정: 판정 칸 옆에 크게
-      const J = { perfect: ['퍼펙트!', '#ffe08a'], good: ['굿', '#cfe6ff'], miss: [lg.text === '헛손질' ? '헛손질' : lg.text === '박자를 놓쳤다' ? '놓침' : '빈틈', '#ff6b6b'] }[lg.judge];
-      f.judgeText.setText(J[0]).setColor(J[1]).setAlpha(1).setScale(1.25);
+      const J: Record<string, [string, string]> = {
+        perfect: ['퍼펙트!', '#ffe08a'],
+        good: ['굿', '#cfe6ff'],
+        start: ['리듬 시작!', '#7fd18b'],
+        off: ['엇박! (약함 · 1초 못 침)', '#9a90a8'],
+        miss: [lg.text === '박자를 놓쳤다' ? '놓침' : '빈틈', '#ff6b6b'],
+      };
+      const [jt, jc] = J[lg.judge];
+      f.judgeText.setText(jt).setColor(jc).setAlpha(1).setScale(1.25);
       this.tweens.killTweensOf(f.judgeText);
       this.tweens.add({ targets: f.judgeText, scale: 1, alpha: 0, delay: 250, duration: 300 });
       if (lg.judge === 'miss') return;
+    }
+    if (lg.kind === 'beat' && lg.text === '리듬이 끊겼다') {
+      f.judgeText.setText('리듬 끊김').setColor('#ff6b6b').setAlpha(1).setScale(1.1);
+      this.tweens.killTweensOf(f.judgeText);
+      this.tweens.add({ targets: f.judgeText, scale: 1, alpha: 0, delay: 500, duration: 300 });
+      return;
     }
     if (lg.kind === 'windup') {
       // 공격 시작: 눈이 번뜩인다
@@ -437,7 +453,7 @@ export class RoomScene extends Phaser.Scene {
     g.fillStyle(0x0d0c12, 0.9).fillRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
     g.lineStyle(2, 0x3a3448).strokeRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
     const frozen = b.freezeT > 0;
-    g.lineStyle(3, frozen ? 0x664444 : b.momentumT > 0 ? 0x7fd18b : 0xe8c060).strokeCircle(HIT_X, PIPE_Y, 13);
+    g.lineStyle(3, frozen || b.recoverT > BALANCE.rhythm.recover ? 0x664444 : b.momentumT > 0 ? 0x7fd18b : 0xe8c060).strokeCircle(HIT_X, PIPE_Y, 13);
     const alpha = nodeAlpha(this.run.fear);
     for (const n of b.nodes) {
       if (n.done || n.hidden) continue;
@@ -445,12 +461,14 @@ export class RoomScene extends Phaser.Scene {
       if (x > PIPE_R - 6 || x < PIPE_L + 6) continue;
       g.fillStyle(0xffffff, alpha).fillCircle(x, PIPE_Y, 9);
     }
+    f.idleText.setVisible(!b.rhythmOn && !f.ending);
     f.comboText.setText(b.combo >= 2 ? `콤보 ${b.combo} (×${comboMult(b.combo).toFixed(2)})` : '');
     // MP
     g.fillStyle(0x000000).fillRect(P_X - 60, 312, 120, 10);
     g.lineStyle(1, 0x555555).strokeRect(P_X - 60, 312, 120, 10);
     g.fillStyle(0x6fa8dc).fillRect(P_X - 59, 313, 118 * Phaser.Math.Clamp(b.mp / rc.mpMax, 0, 1), 8);
-    f.pStatus.setText(`MP ${Math.floor(b.mp)}${frozen ? ' · 빈틈 (공격 불가)' : b.momentumT > 0 ? ` · 기세 ${b.momentumT.toFixed(1)}초` : ''}`);
+    const locked = b.recoverT > BALANCE.rhythm.recover;
+    f.pStatus.setText(`MP ${Math.floor(b.mp)}${frozen ? ' · 빈틈 (공격 불가)' : locked ? ` · 손이 엉켰다 ${b.recoverT.toFixed(1)}초` : b.momentumT > 0 ? ` · 기세 ${b.momentumT.toFixed(1)}초` : ''}`);
     // 적 게이지는 보이지 않는다. 공격은 몬스터의 준비 모션을 보고 읽는다
     this.poseEnemy();
 
@@ -572,7 +590,7 @@ export class RoomScene extends Phaser.Scene {
     add(text(this, 830, 140 + m.parts.length * 34, note, 11, forgotten && !b.revealed ? '#c08ae0' : COLORS.dim, 0.5).setAlign('center'));
     if (b.e.smart) add(text(this, 830, 166 + m.parts.length * 34, `영리한 적: 같은 부위 ${BALANCE.combat.enemyParryStreak}연타는 막는다`, 11, '#ff9f43', 0.5));
 
-    add(text(this, CX, 416, '[J / F / →] 노드가 원에 닿을 때 공격  ·  [Space] 패링  ·  스킬은 MP만 있으면 아무 때나', 13, COLORS.dim, 0.5));
+    add(text(this, CX, 416, '[J / F / →] 누르면 리듬 시작, 노드가 원에 닿을 때 세게  ·  [Space] 패링  ·  스킬은 MP로 아무 때나', 13, COLORS.dim, 0.5));
     if (f.sub === 'throw') return this.renderThrow(add);
     if (f.sub === 'item') return this.renderItems(add);
 

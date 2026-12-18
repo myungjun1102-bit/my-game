@@ -6,8 +6,8 @@ import { Rng } from './rng';
 
 /**
  * 리듬 전투 (2026-12-15 사용자 변경): 용사 혼자 vs 적 1마리.
- * - 화면 가로로 긴 파이프라인에 흰 노드가 오른쪽에서 왼쪽으로 박자마다 온다.
- *   노드가 판정 칸에 닿을 때 공격 키 → 기본 공격 (정확=퍼펙트, 조금 어긋남=굿). 놓치면 빗나감만, 콤보가 끊긴다.
+ * - 화면 가로로 긴 파이프라인에 흰 노드가 오른쪽에서 왼쪽으로 박자마다 온다. 박자는 내 첫 공격 키로 시작한다 (몬스터는 처음부터 공격).
+ *   노드가 판정 칸에 닿을 때 공격 키 → 기본 공격 (정확=퍼펙트, 조금 어긋남=굿). 박자가 아니어도 약하게 들어가지만 콤보가 끊긴다.
  *   연속으로 맞히면 콤보 피해가 오른다. 맞힐 때마다 MP가 찬다.
  * - 박자 빠르기(템포) = 속도. 무거우면 느려진다 (무게 5kg마다 -10%).
  * - 스킬은 MP만 있으면 박자와 상관없이 바로 나간다 (엇박의 재미). 도감 보기·재료 던지기·소모품도 바로.
@@ -53,7 +53,8 @@ export interface BeatNode {
   done: boolean;
 }
 
-export type Judge = 'perfect' | 'good' | 'miss';
+/** start = 리듬을 시작한 첫 공격, off = 엇박 공격(약하게 들어감) */
+export type Judge = 'perfect' | 'good' | 'start' | 'off' | 'miss';
 
 export interface EnemyAttack {
   intent: IntentKind;
@@ -78,6 +79,12 @@ export interface Battle {
   /** 화면에 보이는 노드들 (지나간 것은 지운다) */
   nodes: BeatNode[];
   combo: number;
+  /** 리듬이 돌고 있는지: 첫 공격 키로 시작, 노드를 연달아 놓치면 멈춘다 (몬스터는 기다려 주지 않는다) */
+  rhythmOn: boolean;
+  /** 손대지 않고 연달아 놓친 노드 수 */
+  missStreak: number;
+  /** 공격 뒤 다음 공격까지 남은 시간 (연타 방지) */
+  recoverT: number;
   mp: number;
   /** 다음 적 공격 (머리 위에 보이는 의도) */
   intent: IntentKind;
@@ -163,9 +170,12 @@ export function startBattle(
     },
     eGauge: 0,
     beat: beatInterval(ps.speed, ctx.gaugeMult),
-    nextBeat: BALANCE.rhythm.firstBeat,
+    nextBeat: 0,
     nodes: [],
     combo: 0,
+    rhythmOn: false,
+    missStreak: 0,
+    recoverT: 0,
     mp: BALANCE.rhythm.mpStart,
     intent: 'attack',
     intentHidden: false,
@@ -443,21 +453,41 @@ export function useAction(b: Battle, action: PlayerAction, ctx: BattleCtx): Step
 }
 
 /**
- * 공격 키: 판정 칸에 가장 가까운 노드로 판정한다.
- * 창 안이면 기본 공격 (퍼펙트/굿), 콤보 +1, MP 충전. 창 밖이면 헛손질 (콤보 끊김, 가까이 오던 노드도 날아감).
- * 빈틈(패링 실패) 동안은 공격이 안 나간다.
+ * 공격 키 (2026-12-15 리듬 전투, 2026-12-18 사용자 변경: 시작 타이밍은 내가 정한다).
+ * - 리듬이 멈춰 있으면: 바로 공격이 나가고, 그 순간부터 박자가 시작된다 (다음 노드는 한 박자 뒤).
+ * - 리듬 중 노드에 맞추면: 퍼펙트/굿, 콤보 +1, MP 충전.
+ * - 박자가 아니어도 공격은 들어간다 (엇박: 아주 약하게, 콤보 끊김, MP 없음). 엇박으로 치면 1초 동안 공격 불가 → 막 누르면 정박보다 훨씬 약하다.
+ * - 빈틈(패링 실패) 동안은 공격이 안 나간다.
  */
 export function pressAttack(b: Battle, ctx: BattleCtx): StepResult {
   const r = BALANCE.rhythm;
   const res = emptyResult();
-  if (b.over) return res;
+  if (b.over || b.recoverT > 0) return res;
+  if (b.freezeT > 0) {
+    b.combo = 0;
+    res.logs.push({ actor: 'player', text: '빈틈이라 손이 안 나간다', judge: 'miss', kind: 'beat' });
+    return res;
+  }
+  b.recoverT = r.recover;
+  b.missStreak = 0;
+  if (!b.rhythmOn) {
+    // 리듬 시작: 이 공격이 첫 박자
+    b.rhythmOn = true;
+    b.nodes = [];
+    b.nextBeat = b.time + b.beat;
+    b.combo = 1;
+    b.mp = Math.min(r.mpMax, b.mp + r.mpGood);
+    strike(b, ctx, res, '공격', r.basicPower, 1, { judge: 'start', kind: 'beat' });
+    return res;
+  }
   const near = b.nodes.filter((n) => !n.done).sort((x, y) => Math.abs(x.t - b.time) - Math.abs(y.t - b.time))[0];
   const off = near ? Math.abs(near.t - b.time) : Infinity;
-  if (b.freezeT > 0 || off > r.goodWindow) {
-    // 헛손질: 너무 이르면 다가오던 노드도 놓친 것으로 (연타 방지)
+  if (!near || off > r.goodWindow) {
+    // 엇박 공격: 약하게 들어가고 콤보가 끊긴다. 곧 올 노드를 미리 친 것이면 그 노드도 지나간다
     if (near && off <= r.goodWindow * 2) near.done = true;
     b.combo = 0;
-    res.logs.push({ actor: 'player', text: b.freezeT > 0 ? '빈틈이라 손이 안 나간다' : '헛손질', judge: 'miss', kind: 'beat' });
+    b.recoverT = r.offbeatLock; // 틀리면 잠깐 공격 불가 (막 누르기 방지)
+    strike(b, ctx, res, '엇박 공격', r.basicPower * r.offbeatMult, 1, { judge: 'off', kind: 'beat' });
     return res;
   }
   near.done = true;
@@ -512,9 +542,11 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
   b.staggerT = Math.max(0, b.staggerT - dt);
   b.momentumT = Math.max(0, b.momentumT - dt);
 
-  // 박자: 노드를 미리 만들어 두고(오른쪽 끝에서 나타남), 판정 창을 지난 노드는 놓친 것
+  // 박자: 리듬이 도는 동안 노드를 미리 만들어 두고(오른쪽 끝에서 나타남), 판정 창을 지난 노드는 놓친 것.
+  // 손대지 않고 연달아 놓치면 리듬이 멈춘다 → 다시 공격 키를 누르면 그때부터 새로 시작
   const r = BALANCE.rhythm;
-  while (b.nextBeat <= b.time + r.travelTime) {
+  b.recoverT = Math.max(0, b.recoverT - dt);
+  while (b.rhythmOn && b.nextBeat <= b.time + r.travelTime) {
     b.nodes.push({ t: b.nextBeat, hidden: ctx.rng() < nodeHideChance(ctx.fear), done: false });
     b.nextBeat += b.beat;
   }
@@ -523,6 +555,13 @@ export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
       n.done = true;
       if (b.combo > 0) res.logs.push({ actor: 'player', text: '박자를 놓쳤다', judge: 'miss', kind: 'beat' });
       b.combo = 0;
+      b.missStreak += 1;
+      if (b.missStreak >= r.stopAfterMisses) {
+        b.rhythmOn = false;
+        b.missStreak = 0;
+        for (const m of b.nodes) m.done = true;
+        res.logs.push({ actor: 'player', text: '리듬이 끊겼다', kind: 'beat' });
+      }
     }
   }
   b.nodes = b.nodes.filter((n) => b.time < n.t + 0.4);
@@ -598,6 +637,7 @@ export function autoBattle(b: Battle, skills: string[], ctx: BattleCtx, parryRat
       pressParry(b, ctx);
       willParry = false;
     }
+    if (!b.rhythmOn && b.freezeT <= 0) pressAttack(b, ctx);
     const n = b.nodes.find((x) => !x.done && Math.abs(x.t - b.time) <= 0.011);
     if (n) {
       if (ctx.rng() < hitRate) {

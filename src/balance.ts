@@ -80,9 +80,14 @@ export const BALANCE = {
     /** 속도 refSpeed·가벼울 때 박자 간격(초). 속도가 낮거나 무거우면 길어진다 (무게 배율은 combat.weight*) */
     baseBeat: 0.6,
     refSpeed: 10,
-    /** 첫 노드가 판정 칸에 닿는 시각, 노드가 오른쪽 끝에서 판정 칸까지 오는 시간(초) */
-    firstBeat: 1.6,
+    /** 노드가 오른쪽 끝에서 판정 칸까지 오는 시간(초). 리듬은 첫 공격 키로 시작 */
     travelTime: 1.6,
+    /** 손대지 않고 이만큼 연달아 놓치면 리듬이 멈춘다 (다시 누르면 새로 시작) */
+    stopAfterMisses: 3,
+    /** 엇박 공격 피해 배율(아주 약함), 엇박으로 치면 공격 못 하는 시간(초, 막 누르기 벌칙), 정박 공격 뒤 최소 간격(초) */
+    offbeatMult: 0.15,
+    offbeatLock: 1,
+    recover: 0.3,
     /** 판정 창(±초): 퍼펙트 / 굿 */
     perfectWindow: 0.06,
     goodWindow: 0.13,

@@ -89,53 +89,94 @@ describe('rhythm battle', () => {
     tick(b, n.t + off - b.time, c);
   };
 
-  it('nodes come on the beat; tempo follows speed and weight', () => {
+  it('the rhythm starts with my first attack; nodes follow on the beat', () => {
     expect(beatInterval(10, 1)).toBeCloseTo(BALANCE.rhythm.baseBeat);
     expect(beatInterval(10, 0.5)).toBeCloseTo(BALANCE.rhythm.baseBeat * 2);
     expect(beatInterval(5, 1)).toBeCloseTo(BALANCE.rhythm.baseBeat * 2);
     const c = ctx();
     const b = startBattle(ps, 100, rat, 1, false, [], c);
+    tick(b, 2, c);
+    expect(b.nodes).toHaveLength(0);
+    const hp = b.e.hp;
+    const res = pressAttack(b, c);
+    expect(res.logs[0].judge).toBe('start');
+    expect(b.e.hp).toBeLessThan(hp);
+    expect(b.rhythmOn).toBe(true);
     tick(b, 0.7, c);
     const ts = b.nodes.map((n) => n.t);
-    expect(ts[0]).toBeCloseTo(BALANCE.rhythm.firstBeat);
+    expect(ts[0]).toBeCloseTo(2 + b.beat);
     expect(ts[1] - ts[0]).toBeCloseTo(b.beat);
   });
 
-  it('hitting a node attacks: perfect > good, combo grows and fills MP', () => {
+  it('hitting a node: perfect > good, combo grows and fills MP', () => {
     const c = ctx({ rng: () => 0.99 });
     const b = startBattle({ ...ps, speed: 1 }, 100, soldier, 1, false, [], c);
     b.e.def = 0;
+    pressAttack(b, c);
     toNode(b, c);
     const hp0 = b.e.hp;
+    const mp0 = b.mp;
     const r1 = pressAttack(b, c);
     expect(r1.logs[0].judge).toBe('perfect');
-    expect(b.combo).toBe(1);
-    expect(b.mp).toBe(BALANCE.rhythm.mpStart + BALANCE.rhythm.mpPerfect);
+    expect(b.combo).toBe(2);
+    expect(b.mp).toBe(mp0 + BALANCE.rhythm.mpPerfect);
     const perfectDmg = hp0 - b.e.hp;
     toNode(b, c, BALANCE.rhythm.goodWindow - 0.01);
     const hp1 = b.e.hp;
     expect(pressAttack(b, c).logs[0].judge).toBe('good');
     expect(hp1 - b.e.hp).toBeLessThan(perfectDmg + 1);
-    expect(b.combo).toBe(2);
+    expect(b.combo).toBe(3);
     expect(comboMult(100)).toBe(1 + BALANCE.rhythm.comboMax);
   });
 
-  it('pressing off-beat whiffs and breaks the combo; a missed node breaks it too', () => {
-    const c = ctx();
-    const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
+  it('off-beat attacks still hit, but very weakly, and break the combo; mashing is limited', () => {
+    const c = ctx({ rng: () => 0.99 });
+    const b = startBattle(ps, 100, soldier, 1, false, [], c);
+    b.e.def = 0;
+    b.e.hp = b.e.maxHp = 1000;
+    pressAttack(b, c);
     toNode(b, c);
     pressAttack(b, c);
-    expect(b.combo).toBe(1);
-    tick(b, b.beat / 2 - 0.01, c);
+    const onBeat = 1000 - b.e.hp;
+    expect(b.combo).toBe(2);
+    tick(b, b.beat / 2 + 0.01, c);
     const hp = b.e.hp;
-    expect(pressAttack(b, c).logs[0].judge).toBe('miss');
-    expect(b.e.hp).toBe(hp);
+    expect(pressAttack(b, c).logs[0].judge).toBe('off');
+    expect(hp - b.e.hp).toBeGreaterThan(0);
+    expect(hp - b.e.hp).toBeLessThan(onBeat / 3);
     expect(b.combo).toBe(0);
-    toNode(b, c);
+    // 틀리면 1초 동안 공격 불가
+    tick(b, BALANCE.rhythm.offbeatLock - 0.05, c);
+    const hp2 = b.e.hp;
+    expect(pressAttack(b, c).logs).toHaveLength(0);
+    expect(b.e.hp).toBe(hp2);
+  });
+
+  it('mashing is much weaker than keeping the beat', () => {
+    const fight = (onBeat: boolean) => {
+      const c = ctx({ rng: () => 0.99 });
+      const b = startBattle({ ...ps, atk: 100 }, 100, soldier, 1, false, [], c);
+      b.e.def = 0;
+      b.e.hp = b.e.maxHp = 100000;
+      b.e.speed = 0;
+      for (let i = 0; i < 1000; i++) {
+        tick(b, 0.01, c);
+        const n = b.nodes.find((x) => !x.done && Math.abs(x.t - b.time) < 0.006);
+        if (!b.rhythmOn || (onBeat ? n : true)) pressAttack(b, c);
+      }
+      return 100000 - b.e.hp;
+    };
+    expect(fight(true)).toBeGreaterThan(fight(false) * 2.5);
+  });
+
+  it('missing several nodes in a row stops the rhythm until I attack again', () => {
+    const c = ctx();
+    const b = startBattle(ps, 100, rat, 1, false, [], c);
+    b.e.hp = b.e.maxHp = 1000;
     pressAttack(b, c);
-    expect(b.combo).toBe(1);
-    tick(b, b.beat + BALANCE.rhythm.goodWindow + 0.02, c);
-    expect(b.combo).toBe(0);
+    tick(b, b.beat * (BALANCE.rhythm.stopAfterMisses + 0.5), c);
+    expect(b.rhythmOn).toBe(false);
+    expect(pressAttack(b, c).logs[0].judge).toBe('start');
   });
 
   it('skills fire right away whenever there is MP, off the beat', () => {
@@ -189,7 +230,6 @@ describe('rhythm battle', () => {
     const c = ctx();
     const b = startBattle({ ...ps, speed: 1 }, 100, rat, 1, false, [], c);
     b.intent = 'attack';
-    toNode(b, c, -0.2);
     expect(pressParry(b, c).logs[0].kind).toBe('miss');
     tick(b, 0.2, c);
     const hp = b.e.hp;
