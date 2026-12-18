@@ -145,6 +145,7 @@ export class RoomScene extends Phaser.Scene {
   // ---------- 공통 ----------
 
   private clear() {
+    document.body.classList.remove('in-battle');
     this.fight?.pBar.destroy();
     this.fight?.eBar.destroy();
     this.fight = null;
@@ -287,6 +288,9 @@ export class RoomScene extends Phaser.Scene {
       ending: false,
     };
     this.input.keyboard?.on('keydown-SPACE', () => this.parry());
+    // 모바일 터치 버튼(F·J)은 전투 중에만 보인다 (public/touch-controls.js)
+    document.body.classList.add('in-battle');
+    this.events.once('shutdown', () => document.body.classList.remove('in-battle'));
     // 기본 공격: 노드에 맞춰 J / F / → (모바일 ▶ 버튼), 또는 파이프라인을 터치. 누르고 있어도 한 번만
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -358,6 +362,7 @@ export class RoomScene extends Phaser.Scene {
     f.eBar.set(b.e.hp, b.e.maxHp);
     if (b.over && !f.ending) {
       f.ending = true;
+      document.body.classList.remove('in-battle');
       r.hp = Math.round(b.p.hp);
       this.renderMenu();
       this.time.delayedCall(700, () => (b.over === 'lose' ? this.scene.start('Result', { outcome: 'death' }) : this.onWin(f)));
