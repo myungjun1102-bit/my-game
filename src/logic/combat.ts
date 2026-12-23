@@ -12,7 +12,8 @@ import { Rng } from './rng';
  *   너무 일찍 누르면 빈틈: 잠깐 공격을 못 하고, 그 사이 맞으면 피해 ×1.5.
  * - 공격 묶음이 끝나면 몬스터에게 빈틈(몇 박자)이 생긴다. 같은 박자로 공격 키 → 반격 (콤보 피해↑).
  *   묶음을 전부 막았으면 반격이 더 세고, 강타를 막으면 빈틈이 한 박자 길어진다.
- * - 박자가 아니면(엇박) 아주 약하게 들어가고 콤보가 끊기며 1초 동안 공격을 못 한다. 빈틈이 아닐 때 박자에 맞춰 쳐도 약하다.
+ * - 박자가 아니면(엇박) 피해는 같지만 콤보가 끊기고 1초 동안 공격을 못 한다 (막 누르면 손해). 빈틈이 아닐 때 치면 약하다.
+ * - 합(켜고 끌 수 있음, 2026-12-23): 몬스터 공격이 맞는 순간과 내 공격이 딱 겹치면 둘 다 피해 없음.
  * - 스킬은 MP만 있으면 아무 때나 바로 나간다. 도감 보기·재료 던지기·소모품도 바로.
  * - 무거우면 휘두르는 게 느려져(공격 뒤 다시 치기까지 시간↑) 빈틈의 박자를 다 못 친다.
  * - 때리는 부위는 무작위: 약점을 모르면 균등, 도감에 약점이 있으면 약점 60%, 도감 보기를 쓰면 80%.
@@ -45,8 +46,8 @@ export type PlayerAction =
   | { type: 'throw'; mat: MatId }
   | { type: 'item'; id: 'potion' | 'tonic' };
 
-/** perfect/good = 빈틈에 박자 맞춘 반격, poke = 빈틈 아닐 때 박자 맞춘 공격(약함), off = 엇박(아주 약함), miss = 못 침 */
-export type Judge = 'perfect' | 'good' | 'poke' | 'off' | 'miss';
+/** perfect/good = 빈틈에 박자 맞춘 반격, poke = 빈틈 아닐 때 공격(약함), off = 엇박(피해는 같고 콤보 끊김+1초 못 침), miss = 못 침, clash = 합 */
+export type Judge = 'perfect' | 'good' | 'poke' | 'off' | 'miss' | 'clash';
 
 /** 몬스터 공격 한 번 (박자 위) */
 export interface Strike {
@@ -123,7 +124,7 @@ export interface BattleLog {
   damage?: number;
   part?: string;
   reaction?: Reaction;
-  kind?: 'parry' | 'miss' | 'enemyParry' | 'beat' | 'skill' | 'opening';
+  kind?: 'parry' | 'miss' | 'enemyParry' | 'beat' | 'skill' | 'opening' | 'clash';
   /** 박자 판정 (기본 공격) */
   judge?: Judge;
 }
@@ -145,6 +146,8 @@ export interface BattleCtx {
   known: Record<string, Reaction>;
   /** 무게 → 휘두르기 배율 (1 = 가벼움) */
   gaugeMult: number;
+  /** 합 켜짐: 몬스터 공격과 내 공격이 딱 겹치면 둘 다 무효 */
+  clash?: boolean;
 }
 
 const emptyResult = (): StepResult => ({ logs: [], fearDelta: 0, canopyDelta: 0, discovered: [], used: [] });
@@ -482,11 +485,22 @@ export function pressAttack(b: Battle, ctx: BattleCtx): StepResult {
     res.logs.push({ actor: 'player', text: '빈틈이라 손이 안 나간다', judge: 'miss', kind: 'beat' });
     return res;
   }
+  // 합: 몬스터 공격이 맞는 순간과 내 공격이 딱 겹치면 둘 다 피해 없음 (켜고 끌 수 있음)
+  const incoming = b.strikes.find((x) => !x.done);
+  if (ctx.clash && incoming && incoming.t - b.time <= r.clashWindow) {
+    incoming.done = true;
+    incoming.parried = true;
+    b.recoverT = swingRecover(b.gaugeMult);
+    res.logs.push({ actor: 'player', text: '합! 서로 튕겨 냈다', judge: 'clash', kind: 'clash' });
+    return res;
+  }
   const { k, off } = nearestBeat(b);
+  const inOpening = b.openBeats.includes(k) || b.openBeats.includes(Math.floor((b.time - b.origin) / b.beat));
   if (off > r.goodWindow || b.usedBeats.includes(k)) {
+    // 엇박: 피해는 그대로(빈틈이면 반격 기본, 아니면 툭), 대신 콤보가 끊기고 1초 동안 못 친다 → 막 누르면 손해
     b.combo = 0;
     b.recoverT = r.offbeatLock;
-    strike(b, ctx, res, '엇박 공격', r.basicPower * r.offbeatMult, 1, { judge: 'off', kind: 'beat' });
+    strike(b, ctx, res, '엇박 공격', r.basicPower * (inOpening ? 1 : r.pokeMult), 1, { judge: 'off', kind: 'beat' });
     return res;
   }
   b.usedBeats.push(k);

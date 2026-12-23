@@ -31,6 +31,8 @@ export interface MetaSave {
   /** 다음 판 시작 층 */
   startFloor: number;
   escapes: number;
+  /** 전투 '합' 켜짐 (같은 타이밍이면 서로 무효). 없으면 켜짐 */
+  clash?: boolean;
   cures: number;
 }
 

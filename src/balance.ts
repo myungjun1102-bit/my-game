@@ -96,9 +96,10 @@ export const BALANCE = {
     basicPower: 0.7,
     perfectMult: 1.25,
     cleanBonus: 1.5,
-    /** 빈틈이 아닐 때 박자 맞춘 공격 배율, 엇박 공격 배율(아주 약함) */
+    /** 빈틈이 아닐 때 공격 배율 (엇박 피해 감소는 2026-12-23 없앰: 엇박은 콤보 끊김 + offbeatLock만) */
     pokeMult: 0.25,
-    offbeatMult: 0.1,
+    /** 합: 몬스터 공격이 맞기 이 시간(초) 안에 공격 키 → 둘 다 무효 */
+    clashWindow: 0.05,
     /** 엇박으로 치면 공격 못 하는 시간(초), 휘두른 뒤 다시 치기까지(초, 무거우면 길어짐) */
     offbeatLock: 1,
     recover: 0.25,

@@ -115,7 +115,7 @@ describe('exchange rhythm battle', () => {
     expect(100 - b.p.hp).toBe(Math.max(1, Math.round(Math.round(b.e.atk) * BALANCE.combat.lightMult)));
   });
 
-  it('parry every strike -> opening; counter on the beat hits hard, off-beat barely scratches', () => {
+  it('parry every strike -> opening; counter on the beat; off-beat hits as hard as a plain counter but breaks the combo and locks me', () => {
     const c = ctx({ rng: () => 0.99 });
     const b = startBattle(ps, 100, soldier, 1, false, [], c);
     b.e.def = 0;
@@ -129,15 +129,55 @@ describe('exchange rhythm battle', () => {
     expect(pressAttack(b, c).logs[0].judge).toBe('perfect');
     const counter = hp - b.e.hp;
     expect(b.combo).toBe(combo0 + 1);
-    // 박자 사이(엇박): 아주 약하고 1초 못 침
+    // 박자 사이(엇박): 피해 감소는 없지만(보너스 없는 기본 반격) 콤보가 끊기고 1초 못 침
     tick(b, b.beat / 2, c);
     const hp2 = b.e.hp;
     expect(pressAttack(b, c).logs[0].judge).toBe('off');
-    expect(hp2 - b.e.hp).toBeLessThan(counter / 5);
+    expect(hp2 - b.e.hp).toBeGreaterThan(counter / 3);
+    expect(hp2 - b.e.hp).toBeLessThan(counter);
     expect(b.combo).toBe(0);
     tick(b, BALANCE.rhythm.offbeatLock - 0.05, c);
     expect(pressAttack(b, c).logs).toHaveLength(0);
     expect(comboMult(100)).toBe(1 + BALANCE.rhythm.comboMax);
+  });
+
+  it('clash: attacking right as a strike lands cancels both (and can be turned off)', () => {
+    for (const on of [true, false]) {
+      const c = ctx({ rng: () => 0, clash: on });
+      const b = startBattle(ps, 100, soldier, 1, false, [], c);
+      runUntil(b, c, () => b.phase === 'phrase');
+      const st = b.strikes[0];
+      tick(b, st.t - b.time - 0.02, c);
+      const eHp = b.e.hp;
+      const res = pressAttack(b, c);
+      tick(b, 0.05, c);
+      if (on) {
+        expect(res.logs[0].judge).toBe('clash');
+        expect(b.e.hp).toBe(eHp);
+        expect(b.p.hp).toBe(100);
+      } else {
+        expect(b.p.hp).toBeLessThan(100);
+      }
+    }
+  });
+
+  it('mashing is weaker than keeping the beat in an opening', () => {
+    const fight = (onBeat: boolean) => {
+      const c = ctx({ rng: () => 0.99 });
+      const b = startBattle({ ...ps, atk: 100 }, 100, soldier, 1, false, [], c);
+      b.e.def = 0;
+      b.e.hp = b.e.maxHp = 1e6;
+      b.openBeats = Array.from({ length: 400 }, (_, i) => i);
+      b.phase = 'open';
+      b.nextPhaseBeat = 1e9;
+      for (let i = 0; i < 1500; i++) {
+        tick(b, 0.01, c);
+        const { off } = nearestBeat(b);
+        if (!onBeat || off < 0.006) pressAttack(b, c);
+      }
+      return 1e6 - b.e.hp;
+    };
+    expect(fight(true)).toBeGreaterThan(fight(false) * 1.5);
   });
 
   it('hitting on the beat outside an opening is only a poke', () => {

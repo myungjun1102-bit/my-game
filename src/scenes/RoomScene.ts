@@ -246,6 +246,7 @@ export class RoomScene extends Phaser.Scene {
       fear: r.fear,
       known: bestiaryEntry(state.meta, monster.id).parts,
       gaugeMult: gaugeMult(totalWeight(r)),
+      clash: state.meta.clash !== false,
     };
     const battle = startBattle(ps, r.hp, monster, r.floor, elite, skills, ctx);
 
@@ -383,7 +384,8 @@ export class RoomScene extends Phaser.Scene {
       const J: Record<string, [string, string]> = {
         perfect: ['반격 퍼펙트!', '#ffe08a'],
         good: ['반격', '#cfe6ff'],
-        off: ['엇박! (약함 · 1초 못 침)', '#9a90a8'],
+        off: ['엇박! (콤보 끊김 · 1초 못 침)', '#9a90a8'],
+        clash: ['합!', '#ffffff'],
         poke: ['툭 (빈틈이 아니다)', '#9a90a8'],
         miss: [lg.text === '박자를 놓쳤다' ? '놓침' : '빈틈', '#ff6b6b'],
       };
@@ -397,6 +399,16 @@ export class RoomScene extends Phaser.Scene {
       f.judgeText.setText('리듬 끊김').setColor('#ff6b6b').setAlpha(1).setScale(1.1);
       this.tweens.killTweensOf(f.judgeText);
       this.tweens.add({ targets: f.judgeText, scale: 1, alpha: 0, delay: 500, duration: 300 });
+      return;
+    }
+    if (lg.kind === 'clash') {
+      // 합: 서로 튕겨 나간다
+      this.cameras.main.shake(90, 0.006);
+      const sx = (f.pRect.x + f.eRect.x) / 2;
+      const spark = this.ui(this.add.star(sx, f.pRect.y - 10, 6, 6, 22, 0xffffff));
+      this.tweens.add({ targets: spark, scale: 2, alpha: 0, duration: 260, onComplete: () => spark.destroy() });
+      this.tweens.add({ targets: f.pRect, x: P_X - 30, duration: 90, yoyo: true });
+      this.pushLog('합! 서로 튕겨 냈다');
       return;
     }
     if (lg.kind === 'opening') {
@@ -552,7 +564,7 @@ export class RoomScene extends Phaser.Scene {
     const f = this.fight!;
     const b = f.battle;
     const r = this.run;
-    return JSON.stringify([f.sub, b.revealed, f.ending, f.skills.map((id) => canUseSkill(b, id)), b.usesLeft, r.materials, r.consumables, r.fear >= BALANCE.fear.forgetPartsAt, Object.keys(b.seen).length]);
+    return JSON.stringify([f.ctx.clash, f.sub, b.revealed, f.ending, f.skills.map((id) => canUseSkill(b, id)), b.usesLeft, r.materials, r.consumables, r.fear >= BALANCE.fear.forgetPartsAt, Object.keys(b.seen).length]);
   }
 
   /** 부위 정보 + 스킬·행동 메뉴 (누르면 바로 나간다, 시간은 멈추지 않는다) */
@@ -606,6 +618,7 @@ export class RoomScene extends Phaser.Scene {
     const hasMats = MAT_IDS.some((id) => (r.materials[id] ?? 0) > 0);
     opts.push({ label: '재료 던지기\n가벼워짐·큰 피해', key: 'T', enabled: hasMats, color: 0x3a2f1f, act: () => ((f.sub = 'throw'), this.renderMenu()) });
     const hasItems = r.consumables.potion + r.consumables.tonic > 0;
+    opts.push({ label: `합 ${f.ctx.clash ? '켜짐' : '꺼짐'}\n같은 순간 치면 서로 무효`, key: 'H', color: f.ctx.clash ? 0x3a3a2a : COLORS.panel, act: () => this.toggleClash() });
     opts.push({ label: '소모품', key: 'C', enabled: hasItems, color: 0x2a3a2a, act: () => ((f.sub = 'item'), this.renderMenu()) });
     this.menuRow(add, opts);
   }
@@ -653,6 +666,16 @@ export class RoomScene extends Phaser.Scene {
       { label: `${CONSUMABLE_LABEL.tonic} ×${r.consumables.tonic}\n공포 -${BALANCE.shop.tonic.fear}`, key: 'TWO', enabled: r.consumables.tonic > 0, act: () => this.act({ type: 'item', id: 'tonic' }) },
       { label: '닫기', key: 'ESC', act: () => ((f.sub = null), this.renderMenu()) },
     ]);
+  }
+
+  /** 합 켜기/끄기 (해 보고 지루하면 끈다). 저장된다 */
+  private toggleClash() {
+    const f = this.fight;
+    if (!f) return;
+    state.meta.clash = !(state.meta.clash !== false);
+    f.ctx.clash = state.meta.clash;
+    saveMeta();
+    this.renderMenu();
   }
 
   /** 스킬·도감·던지기·소모품: 바로 나간다 */
