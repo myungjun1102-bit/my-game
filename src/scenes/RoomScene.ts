@@ -7,7 +7,9 @@ import {
   canUseSkill,
   comboMult,
   knownWeakPart,
-  nodeAlpha,
+  beatCue,
+  beatTime,
+  nearestBeat,
   partOdds,
   pressAttack,
   retempo,
@@ -70,11 +72,7 @@ import { Bar, button, COLORS, floatText, NUM_KEYS, text, W } from '../ui';
 const CX = W / 2;
 const P_X = 230;
 const E_X = 560;
-/** 리듬 파이프라인: 화면 가로 전체, 노드는 오른쪽 끝에서 와서 판정 칸(HIT_X)에 닿는다 */
-const PIPE_Y = 384;
-const PIPE_L = 24;
-const PIPE_R = W - 24;
-const HIT_X = 84;
+
 
 export type RoomData =
   | { mode: 'content' }
@@ -91,11 +89,9 @@ interface Fight {
   eRect: Phaser.GameObjects.Rectangle;
   pBar: Bar;
   eBar: Bar;
-  /** 매 프레임 다시 그리는 것 (파이프라인·노드·MP) */
+  /** 매 프레임 다시 그리는 것 (MP, 콤보, 판정 글자) */
   live: Phaser.GameObjects.Graphics;
   comboText: Phaser.GameObjects.Text;
-  /** 리듬이 멈춰 있을 때 파이프라인 위 안내 */
-  idleText: Phaser.GameObjects.Text;
   judgeText: Phaser.GameObjects.Text;
   intentText: Phaser.GameObjects.Text;
   statusText: Phaser.GameObjects.Text;
@@ -275,9 +271,8 @@ export class RoomScene extends Phaser.Scene {
       pBar,
       eBar,
       live,
-      idleText: this.ui(text(this, CX, PIPE_Y, '공격 키를 누르면 그 순간부터 리듬이 시작된다', 13, COLORS.dim, 0.5).setOrigin(0.5)),
-      comboText: this.ui(text(this, HIT_X + 10, PIPE_Y - 64, '', 14, '#ffd966', 0.5).setStroke('#000', 3)),
-      judgeText: this.ui(text(this, HIT_X + 10, PIPE_Y - 40, '', 15, '#fff', 0.5).setStroke('#000', 3)),
+      comboText: this.ui(text(this, P_X, 350, '', 14, '#ffd966', 0.5).setStroke('#000', 3)),
+      judgeText: this.ui(text(this, (P_X + E_X) / 2, 250, '', 18, '#fff', 0.5).setStroke('#000', 4)),
       intentText,
       statusText,
       logText,
@@ -294,12 +289,11 @@ export class RoomScene extends Phaser.Scene {
     // 모바일 터치 버튼(F·J)은 전투 중에만 보인다 (public/touch-controls.js)
     document.body.classList.add('in-battle');
     this.events.once('shutdown', () => document.body.classList.remove('in-battle'));
-    // 기본 공격: 노드에 맞춰 J / F / → (모바일 ▶ 버튼), 또는 파이프라인을 터치. 누르고 있어도 한 번만
+    // 반격·공격: J / F / → (모바일 F·J 버튼). 누르고 있어도 한 번만
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
       if (['KeyJ', 'KeyF', 'ArrowRight'].includes(e.code)) this.attack();
     });
-    this.ui(this.add.zone(W / 2, PIPE_Y, W, 56).setInteractive().on('pointerdown', () => this.attack()));
     drawRunHud(this, this.hud, r);
     this.renderMenu();
   }
@@ -387,10 +381,10 @@ export class RoomScene extends Phaser.Scene {
     if (lg.judge) {
       // 박자 판정: 판정 칸 옆에 크게
       const J: Record<string, [string, string]> = {
-        perfect: ['퍼펙트!', '#ffe08a'],
-        good: ['굿', '#cfe6ff'],
-        start: ['리듬 시작!', '#7fd18b'],
+        perfect: ['반격 퍼펙트!', '#ffe08a'],
+        good: ['반격', '#cfe6ff'],
         off: ['엇박! (약함 · 1초 못 침)', '#9a90a8'],
+        poke: ['툭 (빈틈이 아니다)', '#9a90a8'],
         miss: [lg.text === '박자를 놓쳤다' ? '놓침' : '빈틈', '#ff6b6b'],
       };
       const [jt, jc] = J[lg.judge];
@@ -405,10 +399,9 @@ export class RoomScene extends Phaser.Scene {
       this.tweens.add({ targets: f.judgeText, scale: 1, alpha: 0, delay: 500, duration: 300 });
       return;
     }
-    if (lg.kind === 'windup') {
-      // 공격 시작: 눈이 번뜩인다
-      const glint = this.ui(this.add.star(f.eRect.x - f.eRect.width * 0.2, f.eRect.y - f.eRect.height * 0.3, 4, 3, 10, 0xffffff));
-      this.tweens.add({ targets: glint, scale: 1.8, alpha: 0, duration: 260, onComplete: () => glint.destroy() });
+    if (lg.kind === 'opening') {
+      // 공격 묶음이 끝났다: 몬스터 빈틈 → 같은 박자로 반격
+      floatText(this, f.eRect.x, f.eRect.y - f.eRect.height / 2 - 30, lg.text, '#7fd18b', 18);
       return;
     }
     if (lg.kind === 'parry') {
@@ -440,28 +433,15 @@ export class RoomScene extends Phaser.Scene {
     this.pushLog(`${me ? '나' : '적'}: ${lg.text}${lg.damage !== undefined ? ` ${lg.damage}` : ''}`);
   }
 
-  /** 파이프라인·노드·MP, 적 의도 (매 프레임) */
+  /** MP·콤보·적 의도 (매 프레임) */
   private drawLive() {
     const f = this.fight!;
     const b = f.battle;
     const g = f.live;
     const c = BALANCE.combat;
     g.clear();
-    // 파이프라인: 노드가 오른쪽 끝에서 판정 칸으로 온다
     const rc = BALANCE.rhythm;
-    const span = PIPE_R - HIT_X;
-    g.fillStyle(0x0d0c12, 0.9).fillRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
-    g.lineStyle(2, 0x3a3448).strokeRect(PIPE_L, PIPE_Y - 14, PIPE_R - PIPE_L, 28);
     const frozen = b.freezeT > 0;
-    g.lineStyle(3, frozen || b.recoverT > BALANCE.rhythm.recover ? 0x664444 : b.momentumT > 0 ? 0x7fd18b : 0xe8c060).strokeCircle(HIT_X, PIPE_Y, 13);
-    const alpha = nodeAlpha(this.run.fear);
-    for (const n of b.nodes) {
-      if (n.done || n.hidden) continue;
-      const x = HIT_X + ((n.t - b.time) / rc.travelTime) * span;
-      if (x > PIPE_R - 6 || x < PIPE_L + 6) continue;
-      g.fillStyle(0xffffff, alpha).fillCircle(x, PIPE_Y, 9);
-    }
-    f.idleText.setVisible(!b.rhythmOn && !f.ending);
     f.comboText.setText(b.combo >= 2 ? `콤보 ${b.combo} (×${comboMult(b.combo).toFixed(2)})` : '');
     // MP
     g.fillStyle(0x000000).fillRect(P_X - 60, 312, 120, 10);
@@ -477,7 +457,7 @@ export class RoomScene extends Phaser.Scene {
     const m = b.e.monster;
     const atk = b.attack;
     if (atk) {
-      const label = atk.hidden ? '???' : `${INTENT_LABEL[atk.intent]}${atk.intent === 'tear' ? '' : ` ${intentDamage(b, atk.intent)}`}`;
+      const label = !atk.heavy ? '' : atk.hidden ? '???' : `${INTENT_LABEL[atk.intent]}${atk.intent === 'tear' ? '' : ` ${intentDamage(b, atk.intent)}`}`;
       f.intentText.setText(label).setColor(atk.hidden ? '#b08ad0' : atk.intent === 'tear' ? COLORS.bad : '#ffb070');
     } else {
       const fearGain = knowsWeakness(known, m) ? Math.ceil(c.fearAttackGain / 2) : c.fearAttackGain;
@@ -496,59 +476,76 @@ export class RoomScene extends Phaser.Scene {
     if (b.e.slowed) tags.push('느려짐');
     if (b.e.weakened) tags.push('약해짐');
     if (b.smoke) tags.push('연막 중');
-    if (b.staggerT > 0) tags.push(`흐트러짐 ${b.staggerT.toFixed(1)}초`);
+    if (b.phase === 'open') tags.push(`빈틈! (${b.openBeats.filter((k) => beatTime(b, k) > b.time - 0.15).length}박자)`);
     f.statusText.setText(tags.join(' · '));
   }
 
   /**
-   * 적의 공격 준비 모션 (타이밍 표시 대신).
-   * 몬스터마다 모션과 준비 시간이 다르고, 같은 몬스터도 빠른 공격·뜸 들이는 공격을 섞는다.
-   * 맞기 직전(lungeTime) 플레이어 쪽으로 덤벼든다 → 그 순간에 패링.
+   * 몬스터 모션 = 박자 (소리·표시 대신).
+   * - 평소: 박자마다 몸을 들썩인다 (공포가 높으면 작아짐).
+   * - 공격: 준비 동작(몬스터마다 다른 모션, 강타는 크게) → 맞기 직전(lungeTime) 덤벼든다 → 그 순간 패링.
+   * - 빈틈: 휘청이며 고개를 숙이고, 박자마다 크게 꺾인다 → 그 박자에 반격.
    */
   private poseEnemy() {
     const f = this.fight!;
+    const b = f.battle;
     const e = f.eRect;
-    const atk = f.battle.attack;
-    if (!atk) {
-      if (f.posed) {
-        f.posed = false;
-        e.setPosition(E_X, f.eBaseY).setScale(1).setAngle(0);
-      }
-      return;
-    }
-    f.posed = true;
-    const lungeT = BALANCE.combat.lungeTime;
-    const chargeLen = Math.max(0.01, atk.total - lungeT);
-    const charge = Phaser.Math.Easing.Sine.Out(Phaser.Math.Clamp(1 - (atk.t - lungeT) / chargeLen, 0, 1));
-    const lunge = Phaser.Math.Easing.Quadratic.In(Phaser.Math.Clamp(1 - atk.t / lungeT, 0, 1));
     const h = e.height;
+    const atk = b.attack;
+    // 박자 들썩임: 박자 순간에 아래로 꺾였다가 돌아온다
+    const { k } = nearestBeat(b);
+    const since = b.time - beatTime(b, k);
+    const pulse = since >= 0 ? Math.exp(-since / 0.09) : 0;
+    const cue = beatCue(this.run.fear);
+    const open = b.phase === 'open';
     let x = E_X;
     let y = f.eBaseY;
     let sx = 1;
     let sy = 1;
     let ang = 0;
-    const shake = Math.sin(f.battle.time * 70) * 2 * charge;
-    switch (f.battle.e.monster.motion) {
-      case 'crouch': // 움츠렸다가 튀어나온다
-        sx = 1 + 0.22 * charge;
-        sy = 1 - 0.32 * charge;
-        y += h * 0.16 * charge;
-        x += 28 * charge + shake;
-        break;
-      case 'raise': // 몸을 치켜들었다가 내리친다
-        sy = 1 + 0.25 * charge;
-        y -= h * 0.12 * charge;
-        x += 14 * charge + shake;
-        break;
-      case 'lean': // 뒤로 젖혔다가 덮친다
-        ang = 14 * charge;
-        x += 42 * charge + shake;
-        break;
+    if (open) {
+      // 휘청: 기울고 낮아진 채, 박자마다 크게 꺾임
+      ang = -10;
+      y += h * 0.06;
+      sy = 1 - 0.14 * pulse * cue;
+      sx = 1 + 0.08 * pulse * cue;
+      y += h * 0.07 * pulse * cue;
+      e.setFillStyle(b.e.monster.color, 0.75);
+    } else {
+      e.setFillStyle(b.e.monster.color, 1);
+      sy = 1 - 0.07 * pulse * cue;
+      y += h * 0.035 * pulse * cue;
     }
-    x += (P_X + 95 - x) * lunge;
-    e.setPosition(x, y)
-      .setScale(sx + (1 - sx) * lunge, sy + (1 - sy) * lunge)
-      .setAngle(ang * (1 - lunge));
+    if (atk) {
+      const lungeT = BALANCE.combat.lungeTime;
+      const amp = atk.heavy ? 1 : 0.55;
+      const chargeLen = Math.max(0.01, atk.total - lungeT);
+      const charge = amp * Phaser.Math.Easing.Sine.Out(Phaser.Math.Clamp(1 - (atk.t - lungeT) / chargeLen, 0, 1));
+      const lunge = Phaser.Math.Easing.Quadratic.In(Phaser.Math.Clamp(1 - atk.t / lungeT, 0, 1));
+      const shake = atk.heavy ? Math.sin(b.time * 70) * 2 * charge : 0;
+      switch (b.e.monster.motion) {
+        case 'crouch': // 움츠렸다가 튀어나온다
+          sx = 1 + 0.22 * charge;
+          sy = 1 - 0.32 * charge;
+          y = f.eBaseY + h * 0.16 * charge;
+          x += 28 * charge + shake;
+          break;
+        case 'raise': // 몸을 치켜들었다가 내리친다
+          sy = 1 + 0.25 * charge;
+          y = f.eBaseY - h * 0.12 * charge;
+          x += 14 * charge + shake;
+          break;
+        case 'lean': // 뒤로 젖혔다가 덮친다
+          ang = 14 * charge;
+          x += 42 * charge + shake;
+          break;
+      }
+      x += (P_X + (atk.heavy ? 95 : 140) - x) * lunge;
+      sx += (1 - sx) * lunge;
+      sy += (1 - sy) * lunge;
+      ang *= 1 - lunge;
+    }
+    e.setPosition(x, y).setScale(sx, sy).setAngle(ang);
   }
 
   private menuKey(): string {
@@ -590,7 +587,7 @@ export class RoomScene extends Phaser.Scene {
     add(text(this, 830, 140 + m.parts.length * 34, note, 11, forgotten && !b.revealed ? '#c08ae0' : COLORS.dim, 0.5).setAlign('center'));
     if (b.e.smart) add(text(this, 830, 166 + m.parts.length * 34, `영리한 적: 같은 부위 ${BALANCE.combat.enemyParryStreak}연타는 막는다`, 11, '#ff9f43', 0.5));
 
-    add(text(this, CX, 416, '[J / F / →] 누르면 리듬 시작, 노드가 원에 닿을 때 세게  ·  [Space] 패링  ·  스킬은 MP로 아무 때나', 13, COLORS.dim, 0.5));
+    add(text(this, CX, 416, '몬스터가 덤벼드는 순간 [Space] 패링 → 빈틈에 몬스터 박자대로 [J / F] 반격  ·  스킬은 MP로 아무 때나', 13, COLORS.dim, 0.5));
     if (f.sub === 'throw') return this.renderThrow(add);
     if (f.sub === 'item') return this.renderItems(add);
 

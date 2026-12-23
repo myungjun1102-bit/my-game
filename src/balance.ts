@@ -75,41 +75,47 @@ export const BALANCE = {
    * 게이지 전투 (2026-12-11 기획): 게이지가 차면 자동 공격 (예약한 행동이 있으면 그것).
    * 손맛은 타이밍 패링.
    */
-  /** 리듬 전투 (2026-12-15): 박자 노드에 맞춰 기본 공격, 스킬은 MP로 아무 때나 */
+  /**
+   * 주고받는 리듬 전투 (2026-12-23): 몬스터 박자(monsters.ts beat·phrases)에 맞춰 패링하고, 빈틈에 같은 박자로 반격.
+   * 박자 단위는 몬스터 박자 간격.
+   */
   rhythm: {
-    /** 속도 refSpeed·가벼울 때 박자 간격(초). 속도가 낮거나 무거우면 길어진다 (무게 배율은 combat.weight*) */
-    baseBeat: 0.6,
-    refSpeed: 10,
-    /** 노드가 오른쪽 끝에서 판정 칸까지 오는 시간(초). 리듬은 첫 공격 키로 시작 */
-    travelTime: 1.6,
-    /** 손대지 않고 이만큼 연달아 놓치면 리듬이 멈춘다 (다시 누르면 새로 시작) */
-    stopAfterMisses: 3,
-    /** 엇박 공격 피해 배율(아주 약함), 엇박으로 치면 공격 못 하는 시간(초, 막 누르기 벌칙), 정박 공격 뒤 최소 간격(초) */
-    offbeatMult: 0.15,
-    offbeatLock: 1,
-    recover: 0.3,
+    /** 전투 시작 후 첫 박자까지(초), 공격 묶음 사이 대기 박자 수 */
+    startDelay: 0.8,
+    idleBeats: 2,
+    /** 준비 동작 길이(박자): 약타 / 강타 */
+    lightWindup: 0.8,
+    heavyWindup: 1.4,
+    /** 빈틈 박자 수, 강타를 막으면 더해지는 박자 */
+    openBeats: 3,
+    heavyParryExtra: 1,
     /** 판정 창(±초): 퍼펙트 / 굿 */
     perfectWindow: 0.06,
     goodWindow: 0.13,
-    /** 기본 공격 = 공격력 × basicPower (퍼펙트는 ×perfectMult) */
-    basicPower: 0.18,
+    /** 반격 = 공격력 × basicPower (퍼펙트 ×perfectMult, 묶음을 다 막았으면 ×cleanBonus) */
+    basicPower: 0.7,
     perfectMult: 1.25,
-    /** 콤보: 1번마다 +comboStep, 최대 +comboMax */
-    comboStep: 0.04,
-    comboMax: 0.5,
-    /** MP: 최대, 시작, 퍼펙트·굿·패링 성공 때 충전 */
+    cleanBonus: 1.5,
+    /** 빈틈이 아닐 때 박자 맞춘 공격 배율, 엇박 공격 배율(아주 약함) */
+    pokeMult: 0.25,
+    offbeatMult: 0.1,
+    /** 엇박으로 치면 공격 못 하는 시간(초), 휘두른 뒤 다시 치기까지(초, 무거우면 길어짐) */
+    offbeatLock: 1,
+    recover: 0.25,
+    /** 콤보 (패링·반격이 이어질 때): 1번마다 +comboStep, 최대 +comboMax */
+    comboStep: 0.08,
+    comboMax: 0.8,
+    /** MP: 최대, 시작, 반격 퍼펙트·굿, 패링(약타·강타) */
     mpMax: 100,
     mpStart: 20,
-    mpPerfect: 7,
-    mpGood: 5,
-    mpParry: 20,
-    /** 공포: fadeFrom부터 노드가 흐려지고(공포 1당 -fadePer, 최소 fadeMin), hideFrom부터 일부 노드가 안 보인다 (1당 hidePer, 최대 hideMax) */
-    fadeFrom: 5,
-    fadePer: 0.12,
-    fadeMin: 0.35,
-    hideFrom: 7,
-    hidePer: 0.1,
-    hideMax: 0.4,
+    mpPerfect: 10,
+    mpGood: 7,
+    mpParry: 8,
+    mpParryHeavy: 20,
+    /** 공포: cueFadeFrom부터 박자 들썩임(모션)이 작아진다 (1당 -cueFadePer, 최소 cueMin) */
+    cueFadeFrom: 5,
+    cueFadePer: 0.15,
+    cueMin: 0.2,
   },
 
   combat: {
@@ -136,8 +142,10 @@ export const BALANCE = {
     parryBuffTime: 3,
     staggerSlow: 0.3,
     momentumBoost: 0.3,
-    /** 패링 성공: 반격 피해(공격력 배율), 적 게이지 감소, 공격을 취소하고 패링했을 때 돌려받는 내 게이지 */
-    parryCounter: 0.5,
+    /** 패링 성공: 작은 반격 피해(공격력 배율, 강타는 2배) */
+    parryCounter: 0.25,
+    /** 약타(묶음 중 마지막이 아닌 공격) 피해 배율 */
+    lightMult: 0.5,
     parryEnemyGauge: 40,
     parryRefund: 50,
     /** 지능 높은 적: 같은 부위를 이만큼 연달아 노리면 막고 반격 (공격력 배율) */

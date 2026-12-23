@@ -5,18 +5,19 @@ import { IntentKind, Monster, Part, Reaction, enemyBaseStats } from './monsters'
 import { Rng } from './rng';
 
 /**
- * 리듬 전투 (2026-12-15 사용자 변경): 용사 혼자 vs 적 1마리.
- * - 화면 가로로 긴 파이프라인에 흰 노드가 오른쪽에서 왼쪽으로 박자마다 온다. 박자는 내 첫 공격 키로 시작한다 (몬스터는 처음부터 공격).
- *   노드가 판정 칸에 닿을 때 공격 키 → 기본 공격 (정확=퍼펙트, 조금 어긋남=굿). 박자가 아니어도 약하게 들어가지만 콤보가 끊긴다.
- *   연속으로 맞히면 콤보 피해가 오른다. 맞힐 때마다 MP가 찬다.
- * - 박자 빠르기(템포) = 속도. 무거우면 느려진다 (무게 5kg마다 -10%).
- * - 스킬은 MP만 있으면 박자와 상관없이 바로 나간다 (엇박의 재미). 도감 보기·재료 던지기·소모품도 바로.
- * - 적은 자기 리듬(게이지, 화면엔 안 보임)으로 공격한다 → 내 박자 기준으로 정박일 수도 엇박일 수도 있다.
- *   준비 모션(몬스터마다 다름)을 보고 맞기 직전에 패링 키 → 피해 0, 반격, 적 게이지 감소, 3초 기세(내 피해 +30%)·흐트러짐(적 느려짐).
+ * 주고받는 리듬 전투 (2026-12-23 사용자 결정): 용사 혼자 vs 적 1마리. 노드 줄은 없다.
+ * - 몬스터마다 템포(박자 간격)가 있고, 박자에 맞춰 공격 묶음(예: 쿵, 쿵, 쾅 = 약·약·강)을 친다.
+ *   박자는 소리가 아니라 몬스터의 모션으로 보인다: 평소엔 박자마다 몸을 들썩이고, 공격마다 준비 동작 → 덤벼듦.
+ * - 덤벼드는 순간 패링 키 → 피해 0, 작은 반격, MP·콤보. 못 막으면 맞는다 (강타는 의도대로: 공격·공포·낙하산 찢기).
  *   너무 일찍 누르면 빈틈: 잠깐 공격을 못 하고, 그 사이 맞으면 피해 ×1.5.
+ * - 공격 묶음이 끝나면 몬스터에게 빈틈(몇 박자)이 생긴다. 같은 박자로 공격 키 → 반격 (콤보 피해↑).
+ *   묶음을 전부 막았으면 반격이 더 세고, 강타를 막으면 빈틈이 한 박자 길어진다.
+ * - 박자가 아니면(엇박) 아주 약하게 들어가고 콤보가 끊기며 1초 동안 공격을 못 한다. 빈틈이 아닐 때 박자에 맞춰 쳐도 약하다.
+ * - 스킬은 MP만 있으면 아무 때나 바로 나간다. 도감 보기·재료 던지기·소모품도 바로.
+ * - 무거우면 휘두르는 게 느려져(공격 뒤 다시 치기까지 시간↑) 빈틈의 박자를 다 못 친다.
  * - 때리는 부위는 무작위: 약점을 모르면 균등, 도감에 약점이 있으면 약점 60%, 도감 보기를 쓰면 80%.
  * - 지능 높은 적(정예·보스 등)은 같은 부위를 연달아 노리면 막고 반격한다.
- * - 공포가 높으면 노드가 흐려지다 일부가 안 보이고, 패링 창이 좁아지고, 적 의도가 ???로 가려진다.
+ * - 공포가 높으면 박자 들썩임이 작아지고, 패링 창이 좁아지고, 강타 의도가 ???로 가려진다.
  */
 
 export const INTENT_LABEL: Record<IntentKind, string> = {
@@ -44,67 +45,73 @@ export type PlayerAction =
   | { type: 'throw'; mat: MatId }
   | { type: 'item'; id: 'potion' | 'tonic' };
 
-/** 박자 노드: 판정 칸에 닿는 시각 */
-export interface BeatNode {
+/** perfect/good = 빈틈에 박자 맞춘 반격, poke = 빈틈 아닐 때 박자 맞춘 공격(약함), off = 엇박(아주 약함), miss = 못 침 */
+export type Judge = 'perfect' | 'good' | 'poke' | 'off' | 'miss';
+
+/** 몬스터 공격 한 번 (박자 위) */
+export interface Strike {
+  /** 맞는 시각 */
   t: number;
-  /** 공포 때문에 안 보이는 노드 (박자는 그대로 온다) */
+  /** 묶음의 마지막 = 강타 (의도대로) */
+  heavy: boolean;
+  intent: IntentKind;
   hidden: boolean;
-  /** 판정 끝남 (맞힘 또는 놓침) */
+  /** 준비 동작 길이(초) */
+  windup: number;
   done: boolean;
+  parried: boolean;
 }
 
-/** start = 리듬을 시작한 첫 공격, off = 엇박 공격(약하게 들어감) */
-export type Judge = 'perfect' | 'good' | 'start' | 'off' | 'miss';
-
+/** 화면용: 다음 공격까지 남은 시간 (준비 동작 진행도) */
 export interface EnemyAttack {
   intent: IntentKind;
   hidden: boolean;
-  /** 맞기까지 남은 시간 */
+  heavy: boolean;
   t: number;
-  /** 이번 공격의 준비 시간 (모션 진행도 계산용) */
   total: number;
-  /** (예전 규칙, 안 씀) */
-  early: boolean;
 }
+
+export type Phase = 'idle' | 'phrase' | 'open';
 
 export interface Battle {
   floor: number;
   p: Stats & { maxHp: number };
   e: Enemy;
-  eGauge: number;
-  /** 박자 간격(초) = 템포 */
+  /** 몬스터 박자 간격(초) */
   beat: number;
-  /** 다음 노드가 판정 칸에 닿는 시각 */
-  nextBeat: number;
-  /** 화면에 보이는 노드들 (지나간 것은 지운다) */
-  nodes: BeatNode[];
+  /** 박자 0번의 시각 (박자 k = origin + k × beat) */
+  origin: number;
+  phase: Phase;
+  /** 지금 묶음의 공격들 */
+  strikes: Strike[];
+  /** 빈틈 박자 번호들 (이 박자에 맞춰 치면 반격) */
+  openBeats: number[];
+  /** 다음 단계가 시작되는 박자 번호 */
+  nextPhaseBeat: number;
+  /** 이번 묶음을 전부 막았는지 */
+  cleanPhrase: boolean;
+  /** 이미 친 박자 (한 박자에 한 번) */
+  usedBeats: number[];
   combo: number;
-  /** 리듬이 돌고 있는지: 첫 공격 키로 시작, 노드를 연달아 놓치면 멈춘다 (몬스터는 기다려 주지 않는다) */
-  rhythmOn: boolean;
-  /** 손대지 않고 연달아 놓친 노드 수 */
-  missStreak: number;
-  /** 공격 뒤 다음 공격까지 남은 시간 (연타 방지) */
+  /** 공격 뒤 다음 공격까지 남은 시간 (엇박 벌칙·무게) */
   recoverT: number;
   mp: number;
-  /** 다음 적 공격 (머리 위에 보이는 의도) */
+  /** 다음 강타의 의도 (머리 위에 보임) */
   intent: IntentKind;
   intentHidden: boolean;
+  /** 화면용: 다가오는 공격 */
   attack: EnemyAttack | null;
-  /** 패링 실패: 공격을 못 하는 남은 시간, 이 시간 안에 맞으면 피해 ×1.5 (빈틈) */
+  /** 패링 실패: 공격 못 하는 남은 시간, 이 시간 안에 맞으면 피해 ×1.5 (빈틈) */
   freezeT: number;
-  /** 패링 성공: 적 '흐트러짐'(게이지 느려짐), 내 '기세'(피해 +30%) 남은 시간 */
-  staggerT: number;
+  /** 패링 성공: 내 '기세'(피해 +30%) 남은 시간 */
   momentumT: number;
+  gaugeMult: number;
   usesLeft: Record<string, number>;
   smoke: boolean;
-  /** 도감 보기를 썼다 → 기록된 부위 반응이 보인다 */
   revealed: boolean;
-  /** 이번 전투에서 때려 본 부위 */
   seen: Record<string, Reaction>;
   lastPart: string | null;
-  /** 같은 부위를 연달아 맞힌 횟수 */
   sameStreak: number;
-  /** 적을 쓰러뜨린 부위 (재료가 달라짐) */
   killPart: string | null;
   over: null | 'win' | 'lose';
   time: number;
@@ -116,7 +123,7 @@ export interface BattleLog {
   damage?: number;
   part?: string;
   reaction?: Reaction;
-  kind?: 'parry' | 'miss' | 'enemyParry' | 'windup' | 'beat' | 'skill';
+  kind?: 'parry' | 'miss' | 'enemyParry' | 'beat' | 'skill' | 'opening';
   /** 박자 판정 (기본 공격) */
   judge?: Judge;
 }
@@ -136,7 +143,7 @@ export interface BattleCtx {
   fear: number;
   /** 도감에 기록된 이 몬스터의 부위 반응 */
   known: Record<string, Reaction>;
-  /** 무게 → 템포 배율 */
+  /** 무게 → 휘두르기 배율 (1 = 가벼움) */
   gaugeMult: number;
 }
 
@@ -154,6 +161,7 @@ export function startBattle(
   const es = enemyBaseStats(floor, monster, elite);
   const usesLeft: Record<string, number> = {};
   for (const s of skills) if (SKILLS[s].uses) usesLeft[s] = SKILLS[s].uses!;
+  const r = BALANCE.rhythm;
   const b: Battle = {
     floor,
     p: { ...ps, maxHp: ps.hp, hp: currentHp },
@@ -168,21 +176,23 @@ export function startBattle(
       slowed: false,
       weakened: false,
     },
-    eGauge: 0,
-    beat: beatInterval(ps.speed, ctx.gaugeMult),
-    nextBeat: 0,
-    nodes: [],
+    beat: monster.beat,
+    origin: r.startDelay,
+    phase: 'idle',
+    strikes: [],
+    openBeats: [],
+    nextPhaseBeat: r.idleBeats,
+    cleanPhrase: true,
+    usedBeats: [],
     combo: 0,
-    rhythmOn: false,
-    missStreak: 0,
     recoverT: 0,
-    mp: BALANCE.rhythm.mpStart,
+    mp: r.mpStart,
     intent: 'attack',
     intentHidden: false,
     attack: null,
     freezeT: 0,
-    staggerT: 0,
     momentumT: 0,
+    gaugeMult: ctx.gaugeMult,
     usesLeft,
     smoke: false,
     revealed: false,
@@ -214,15 +224,33 @@ function nextIntent(b: Battle, ctx: BattleCtx) {
   b.intentHidden = ctx.rng() < intentHideChance(ctx.fear, knowsWeakness(ctx.known, b.e.monster));
 }
 
-export function enemyRate(b: Battle): number {
-  const c = BALANCE.combat;
-  return b.e.speed * c.gaugePerSpeed * (b.e.slowed ? c.slowMult : 1) * (b.staggerT > 0 ? 1 - c.staggerSlow : 1);
+/** 박자 k의 시각 */
+export function beatTime(b: Battle, k: number): number {
+  return b.origin + k * b.beat;
 }
 
-/** 박자 간격(초): 속도 10·가벼울 때 baseBeat. 느리거나 무거우면 길어진다 */
-export function beatInterval(speed: number, gaugeMult: number): number {
+/** 지금과 가장 가까운 박자 번호와 어긋난 정도(초) */
+export function nearestBeat(b: Battle, t = b.time): { k: number; off: number } {
+  const k = Math.round((t - b.origin) / b.beat);
+  return { k, off: Math.abs(t - beatTime(b, k)) };
+}
+
+/** 몬스터가 느려지면(다리·날개) 박자가 길어진다. 박자 원점을 지금으로 다시 맞춘다 */
+function setBeat(b: Battle, beat: number) {
+  const cur = (b.time - b.origin) / b.beat;
+  b.beat = beat;
+  b.origin = b.time - cur * beat;
+}
+
+/** 공포가 높으면 박자 들썩임(모션)이 작아진다: 1 = 또렷, 작을수록 흐릿 */
+export function beatCue(fear: number): number {
   const r = BALANCE.rhythm;
-  return r.baseBeat * (r.refSpeed / Math.max(1, speed)) / gaugeMult;
+  return Math.max(r.cueMin, 1 - Math.max(0, fear - r.cueFadeFrom + 1) * r.cueFadePer);
+}
+
+/** 무거우면 휘두른 뒤 다시 치기까지 오래 걸린다 */
+export function swingRecover(gaugeMult: number): number {
+  return BALANCE.rhythm.recover / gaugeMult;
 }
 
 export function skillMp(id: string): number {
@@ -233,18 +261,6 @@ export function canUseSkill(b: Battle, id: string): boolean {
   if (b.mp < skillMp(id)) return false;
   if (id in b.usesLeft && b.usesLeft[id] <= 0) return false;
   return true;
-}
-
-/** 공포가 높으면 노드가 안 보일 확률 */
-export function nodeHideChance(fear: number): number {
-  const r = BALANCE.rhythm;
-  return Math.min(r.hideMax, Math.max(0, (fear - r.hideFrom + 1) * r.hidePer));
-}
-
-/** 공포가 높으면 노드가 흐려진다 (화면용 투명도) */
-export function nodeAlpha(fear: number): number {
-  const r = BALANCE.rhythm;
-  return Math.max(r.fadeMin, 1 - Math.max(0, fear - r.fadeFrom + 1) * r.fadePer);
 }
 
 /** 콤보 피해 배율 */
@@ -295,6 +311,7 @@ function applyEffect(b: Battle, effect: PartEffect | undefined, logs: BattleLog[
     logs.push({ actor: 'player', text: '눈을 맞혔다! 적이 잘 못 본다' });
   } else if (effect === 'slow' && !b.e.slowed) {
     b.e.slowed = true;
+    setBeat(b, b.beat / c.slowMult);
     logs.push({ actor: 'player', text: '적이 느려졌다' });
   } else if (effect === 'weaken' && !b.e.weakened) {
     b.e.weakened = true;
@@ -391,7 +408,6 @@ export function useAction(b: Battle, action: PlayerAction, ctx: BattleCtx): Step
   const res = emptyResult();
   if (b.over) return res;
   const logs = res.logs;
-  const c = BALANCE.combat;
 
   if (action.type === 'look') {
     if (b.revealed) return res;
@@ -442,10 +458,10 @@ export function useAction(b: Battle, action: PlayerAction, ctx: BattleCtx): Step
   }
   strike(b, ctx, res, sk.name, sk.power ?? 1, sk.hits ?? 1, { ignoreDef: sk.ignoreDef, forceEffect: sk.forceEffect, kind: 'skill' });
   if (sk.kind === 'stun' && !b.over) {
-    b.eGauge = Math.max(-c.stunGauge, b.eGauge - c.stunGauge);
-    if (b.attack) {
-      b.attack = null;
-      nextIntent(b, ctx);
+    // 견제: 남은 공격 묶음을 끊는다 (곧바로 빈틈)
+    const left = b.strikes.filter((x) => !x.done);
+    if (left.length) {
+      for (const x of left) x.done = true;
       logs.push({ actor: 'player', text: '견제로 적의 공격을 끊었다' });
     } else logs.push({ actor: 'player', text: '적이 움찔했다' });
   }
@@ -453,53 +469,42 @@ export function useAction(b: Battle, action: PlayerAction, ctx: BattleCtx): Step
 }
 
 /**
- * 공격 키 (2026-12-15 리듬 전투, 2026-12-18 사용자 변경: 시작 타이밍은 내가 정한다).
- * - 리듬이 멈춰 있으면: 바로 공격이 나가고, 그 순간부터 박자가 시작된다 (다음 노드는 한 박자 뒤).
- * - 리듬 중 노드에 맞추면: 퍼펙트/굿, 콤보 +1, MP 충전.
- * - 박자가 아니어도 공격은 들어간다 (엇박: 아주 약하게, 콤보 끊김, MP 없음). 엇박으로 치면 1초 동안 공격 불가 → 막 누르면 정박보다 훨씬 약하다.
- * - 빈틈(패링 실패) 동안은 공격이 안 나간다.
+ * 공격 키. 가장 가까운 몬스터 박자로 판정한다.
+ * - 빈틈 박자에 맞추면 반격 (퍼펙트/굿, 콤보↑, MP, 묶음을 다 막았으면 더 셈).
+ * - 빈틈이 아닌데 박자에 맞추면 약한 공격 (콤보 유지 안 됨).
+ * - 박자가 아니면 엇박: 아주 약하고 콤보가 끊기며 1초 동안 공격 불가.
  */
 export function pressAttack(b: Battle, ctx: BattleCtx): StepResult {
   const r = BALANCE.rhythm;
   const res = emptyResult();
   if (b.over || b.recoverT > 0) return res;
   if (b.freezeT > 0) {
-    b.combo = 0;
     res.logs.push({ actor: 'player', text: '빈틈이라 손이 안 나간다', judge: 'miss', kind: 'beat' });
     return res;
   }
-  b.recoverT = r.recover;
-  b.missStreak = 0;
-  if (!b.rhythmOn) {
-    // 리듬 시작: 이 공격이 첫 박자
-    b.rhythmOn = true;
-    b.nodes = [];
-    b.nextBeat = b.time + b.beat;
-    b.combo = 1;
-    b.mp = Math.min(r.mpMax, b.mp + r.mpGood);
-    strike(b, ctx, res, '공격', r.basicPower, 1, { judge: 'start', kind: 'beat' });
-    return res;
-  }
-  const near = b.nodes.filter((n) => !n.done).sort((x, y) => Math.abs(x.t - b.time) - Math.abs(y.t - b.time))[0];
-  const off = near ? Math.abs(near.t - b.time) : Infinity;
-  if (!near || off > r.goodWindow) {
-    // 엇박 공격: 약하게 들어가고 콤보가 끊긴다. 곧 올 노드를 미리 친 것이면 그 노드도 지나간다
-    if (near && off <= r.goodWindow * 2) near.done = true;
+  const { k, off } = nearestBeat(b);
+  if (off > r.goodWindow || b.usedBeats.includes(k)) {
     b.combo = 0;
-    b.recoverT = r.offbeatLock; // 틀리면 잠깐 공격 불가 (막 누르기 방지)
+    b.recoverT = r.offbeatLock;
     strike(b, ctx, res, '엇박 공격', r.basicPower * r.offbeatMult, 1, { judge: 'off', kind: 'beat' });
     return res;
   }
-  near.done = true;
+  b.usedBeats.push(k);
+  if (b.usedBeats.length > 8) b.usedBeats.shift();
+  b.recoverT = swingRecover(b.gaugeMult);
+  if (!b.openBeats.includes(k)) {
+    strike(b, ctx, res, '공격', r.basicPower * r.pokeMult, 1, { judge: 'poke', kind: 'beat' });
+    return res;
+  }
   const judge: Judge = off <= r.perfectWindow ? 'perfect' : 'good';
-  const power = r.basicPower * (judge === 'perfect' ? r.perfectMult : 1) * comboMult(b.combo);
+  const power = r.basicPower * (judge === 'perfect' ? r.perfectMult : 1) * comboMult(b.combo) * (b.cleanPhrase ? r.cleanBonus : 1);
   b.combo += 1;
   b.mp = Math.min(r.mpMax, b.mp + (judge === 'perfect' ? r.mpPerfect : r.mpGood));
-  strike(b, ctx, res, judge === 'perfect' ? '퍼펙트' : '공격', power, 1, { judge, kind: 'beat' });
+  strike(b, ctx, res, judge === 'perfect' ? '반격!' : '반격', power, 1, { judge, kind: 'beat' });
   return res;
 }
 
-function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResult) {
+function resolveEnemy(b: Battle, atk: Strike, ctx: BattleCtx, res: StepResult) {
   const c = BALANCE.combat;
   const logs = res.logs;
   const label = INTENT_LABEL[atk.intent];
@@ -514,6 +519,14 @@ function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResu
       logs.push({ actor: 'enemy', text: `${label} → 빗나갔다` });
       return;
     }
+  }
+  if (!atk.heavy) {
+    // 약타: 의도와 상관없이 가벼운 공격
+    const open = b.freezeT > 0;
+    const d = Math.max(1, Math.round(intentDamage(b, 'attack') * c.lightMult * (open ? c.earlyMult : 1)));
+    logs.push({ actor: 'enemy', text: open ? '쿵 (빈틈!)' : '쿵', damage: d });
+    damagePlayer(b, d);
+    return;
   }
   if (atk.intent === 'tear') {
     res.canopyDelta -= 1;
@@ -533,83 +546,91 @@ function resolveEnemy(b: Battle, atk: EnemyAttack, ctx: BattleCtx, res: StepResu
   damagePlayer(b, d);
 }
 
+/** 다음 공격 묶음을 박자 위에 놓는다 */
+function startPhrase(b: Battle, ctx: BattleCtx, k0: number) {
+  const r = BALANCE.rhythm;
+  const ps = b.e.monster.phrases;
+  const offs = ps[Math.floor(ctx.rng() * ps.length) % ps.length];
+  const last = offs[offs.length - 1];
+  b.strikes = offs.map((o: number, i: number) => {
+    const heavy = o === last;
+    // 준비 동작: 앞 공격과 겹치지 않게, 강타는 길게
+    const gap = i === 0 ? o : o - offs[i - 1];
+    const windup = Math.min(gap * b.beat * 0.9, (heavy ? r.heavyWindup : r.lightWindup) * b.beat);
+    return { t: beatTime(b, k0 + o), heavy, intent: heavy ? b.intent : 'attack', hidden: heavy && b.intentHidden, windup, done: false, parried: false };
+  });
+  b.phase = 'phrase';
+  b.cleanPhrase = true;
+  b.openBeats = [];
+  b.nextPhaseBeat = Math.ceil(k0 + last) + 1;
+}
+
 /** 시간을 dt초 흘린다 */
 export function tick(b: Battle, dt: number, ctx: BattleCtx): StepResult {
+  const r = BALANCE.rhythm;
   const res = emptyResult();
   if (b.over) return res;
   b.time += dt;
   b.freezeT = Math.max(0, b.freezeT - dt);
-  b.staggerT = Math.max(0, b.staggerT - dt);
   b.momentumT = Math.max(0, b.momentumT - dt);
-
-  // 박자: 리듬이 도는 동안 노드를 미리 만들어 두고(오른쪽 끝에서 나타남), 판정 창을 지난 노드는 놓친 것.
-  // 손대지 않고 연달아 놓치면 리듬이 멈춘다 → 다시 공격 키를 누르면 그때부터 새로 시작
-  const r = BALANCE.rhythm;
   b.recoverT = Math.max(0, b.recoverT - dt);
-  while (b.rhythmOn && b.nextBeat <= b.time + r.travelTime) {
-    b.nodes.push({ t: b.nextBeat, hidden: ctx.rng() < nodeHideChance(ctx.fear), done: false });
-    b.nextBeat += b.beat;
-  }
-  for (const n of b.nodes) {
-    if (!n.done && b.time > n.t + r.goodWindow) {
-      n.done = true;
-      if (b.combo > 0) res.logs.push({ actor: 'player', text: '박자를 놓쳤다', judge: 'miss', kind: 'beat' });
-      b.combo = 0;
-      b.missStreak += 1;
-      if (b.missStreak >= r.stopAfterMisses) {
-        b.rhythmOn = false;
-        b.missStreak = 0;
-        for (const m of b.nodes) m.done = true;
-        res.logs.push({ actor: 'player', text: '리듬이 끊겼다', kind: 'beat' });
-      }
-    }
-  }
-  b.nodes = b.nodes.filter((n) => b.time < n.t + 0.4);
 
-  // 적 행동
-  if (b.attack) {
-    b.attack.t -= dt;
-    if (b.attack.t <= 0) {
-      const atk = b.attack;
-      b.attack = null;
-      resolveEnemy(b, atk, ctx, res);
-      nextIntent(b, ctx);
+  // 몬스터 공격이 들어온다 (패링 못 했으면 맞음)
+  for (const st of b.strikes) {
+    if (!st.done && b.time >= st.t) {
+      st.done = true;
+      b.cleanPhrase = false;
+      b.combo = 0;
+      resolveEnemy(b, st, ctx, res);
       if (b.over) return res;
     }
-  } else {
-    b.eGauge += enemyRate(b) * dt;
-    if (b.eGauge >= 100) {
-      b.eGauge = 0;
-      const ws = b.e.monster.windups;
-      const w = ws[Math.floor(ctx.rng() * ws.length) % ws.length];
-      b.attack = { intent: b.intent, hidden: b.intentHidden, t: w, total: w, early: false };
-      res.logs.push({ actor: 'enemy', text: b.intentHidden ? '???' : INTENT_LABEL[b.intent], kind: 'windup' });
-    }
   }
+  const next = b.strikes.find((st) => !st.done);
+  b.attack = next && next.t - b.time <= next.windup ? { intent: next.intent, hidden: next.hidden, heavy: next.heavy, t: next.t - b.time, total: next.windup } : null;
 
+  // 단계 넘기기: 대기(박자 들썩임) → 공격 묶음 → 빈틈 → 대기 …
+  const kNow = (b.time - b.origin) / b.beat;
+  if (b.phase === 'idle' && kNow >= b.nextPhaseBeat - 1) {
+    startPhrase(b, ctx, b.nextPhaseBeat - 1);
+  } else if (b.phase === 'phrase' && !next && kNow >= b.nextPhaseBeat - 0.5) {
+    // 빈틈: 강타를 막았으면 한 박자 더
+    const heavyParried = b.strikes.some((st) => st.heavy && st.parried);
+    const n = r.openBeats + (heavyParried ? r.heavyParryExtra : 0);
+    const k1 = b.nextPhaseBeat;
+    b.openBeats = Array.from({ length: n }, (_, i) => k1 + i);
+    b.phase = 'open';
+    b.nextPhaseBeat = k1 + n;
+    res.logs.push({ actor: 'enemy', text: b.cleanPhrase ? '완벽히 막았다! 빈틈이다' : '빈틈이다', kind: 'opening' });
+    nextIntent(b, ctx);
+  } else if (b.phase === 'open' && kNow >= b.nextPhaseBeat - 0.5) {
+    b.phase = 'idle';
+    b.openBeats = [];
+    b.strikes = [];
+    b.nextPhaseBeat += r.idleBeats;
+  }
   return res;
 }
 
 /**
- * 패링 키 (박자와 상관없음: 적은 자기 리듬으로 온다).
- * - 성공(맞기 직전 창 안): 피해 0, 반격, 적 게이지 감소, MP 충전, 3초 동안 적 '흐트러짐'(게이지 -30%) + 내 '기세'(피해 +30%).
- *   연속 성공하면 3초가 다시 갱신된다 (중첩 없음).
- * - 실패(창 밖, 공격이 없을 때 포함): 0.6초 빈틈 → 공격이 안 나가고, 그 안에 맞으면 피해 ×1.5.
+ * 패링 키: 다가오는 공격이 맞기 직전(창 안)이면 성공.
+ * - 성공: 피해 0, 작은 반격, MP, 콤보 +1, 3초 기세(피해 +30%). 강타를 막으면 빈틈 +1박자.
+ * - 실패(창 밖, 공격이 없을 때 포함): 0.6초 빈틈 → 공격 불가, 그 안에 맞으면 피해 ×1.5.
  */
 export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   const c = BALANCE.combat;
+  const r = BALANCE.rhythm;
   const res = emptyResult();
   if (b.over) return res;
-  if (b.attack && b.attack.t <= parryWindow(ctx.fear)) {
-    b.attack = null;
-    const d = Math.max(1, Math.round(b.p.atk * c.parryCounter));
-    b.eGauge = Math.max(-c.parryEnemyGauge, b.eGauge - c.parryEnemyGauge);
-    b.staggerT = c.parryBuffTime;
+  const st = b.strikes.find((x) => !x.done);
+  if (st && st.t - b.time <= parryWindow(ctx.fear)) {
+    st.done = true;
+    st.parried = true;
+    const d = Math.max(1, Math.round(b.p.atk * c.parryCounter * (st.heavy ? 2 : 1)));
     b.momentumT = c.parryBuffTime;
-    b.mp = Math.min(BALANCE.rhythm.mpMax, b.mp + BALANCE.rhythm.mpParry);
-    res.logs.push({ actor: 'player', text: '패링! 반격', damage: d, kind: 'parry' });
+    b.combo += 1;
+    b.mp = Math.min(r.mpMax, b.mp + (st.heavy ? r.mpParryHeavy : r.mpParry));
+    res.logs.push({ actor: 'player', text: st.heavy ? '강타 패링! 반격' : '패링!', damage: d, kind: 'parry' });
     damageEnemy(b, d, null);
-    nextIntent(b, ctx);
   } else {
     b.freezeT = c.missFreeze;
     res.logs.push({ actor: 'player', text: '패링 실패! 빈틈', kind: 'miss' });
@@ -617,35 +638,33 @@ export function pressParry(b: Battle, ctx: BattleCtx): StepResult {
   return res;
 }
 
-/** 무게가 바뀌면(재료를 던지면) 템포를 다시 잰다 */
+/** 무게가 바뀌면(재료를 던지면) 휘두르는 속도를 다시 잰다 */
 export function retempo(b: Battle, gaugeMult: number): void {
-  b.beat = beatInterval(b.p.speed, gaugeMult);
+  b.gaugeMult = gaugeMult;
 }
 
 /**
  * 끝까지 돌린다 (밸런스 시뮬레이션용).
- * parryRate: 적 공격을 패링에 성공하는 비율, hitRate: 노드를 맞히는 비율(그중 절반 퍼펙트). MP가 차면 첫 스킬을 쓴다.
+ * parryRate: 몬스터 공격을 막는 비율, hitRate: 빈틈 박자를 맞히는 비율(그중 절반 퍼펙트). MP가 차면 첫 공격 스킬을 쓴다.
  */
 export function autoBattle(b: Battle, skills: string[], ctx: BattleCtx, parryRate = 0, hitRate = 0.85): Battle {
-  let willParry = false;
   const hitSkill = skills.find((s) => SKILLS[s].kind === 'hit' || SKILLS[s].kind === 'stun');
+  const decided = new Set<Strike>();
   while (!b.over && b.time < 600) {
-    const had = !!b.attack;
     tick(b, 0.02, ctx);
-    if (!had && b.attack) willParry = ctx.rng() < parryRate;
-    if (b.attack && willParry && b.attack.t <= parryWindow(ctx.fear) * 0.8) {
-      pressParry(b, ctx);
-      willParry = false;
+    const st = b.strikes.find((x) => !x.done);
+    if (st && !decided.has(st) && st.t - b.time <= parryWindow(ctx.fear) * 0.8) {
+      decided.add(st);
+      if (ctx.rng() < parryRate) pressParry(b, ctx);
     }
-    if (!b.rhythmOn && b.freezeT <= 0) pressAttack(b, ctx);
-    const n = b.nodes.find((x) => !x.done && Math.abs(x.t - b.time) <= 0.011);
-    if (n) {
+    const { k, off } = nearestBeat(b);
+    if (b.openBeats.includes(k) && off <= 0.011 && !b.usedBeats.includes(k) && b.recoverT <= 0) {
       if (ctx.rng() < hitRate) {
         const save = b.time;
-        b.time = ctx.rng() < 0.5 ? n.t : n.t + BALANCE.rhythm.perfectWindow + 0.01;
+        b.time = ctx.rng() < 0.5 ? beatTime(b, k) : beatTime(b, k) + BALANCE.rhythm.perfectWindow + 0.01;
         pressAttack(b, ctx);
         b.time = save;
-      } else n.done = true;
+      } else b.usedBeats.push(k);
     }
     if (hitSkill && canUseSkill(b, hitSkill)) useAction(b, { type: 'skill', skill: hitSkill }, ctx);
   }

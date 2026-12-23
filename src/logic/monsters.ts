@@ -27,11 +27,13 @@ export interface Monster {
   baseDrop: MatId;
   /** 지능 높은 적: 같은 부위를 연달아 노리면 막고 반격 (정예는 항상) */
   smart?: boolean;
+  /** 박자 간격(초): 이 몬스터의 템포. 평소엔 박자마다 몸을 들썩이고, 공격도 박자 위에 온다 */
+  beat: number;
   /**
-   * 공격 준비 시간(초) 후보. 공격할 때마다 하나를 고른다 → 빠른 공격·뜸 들이는 공격을 섞는다.
-   * 화면에는 타이밍 표시가 없고, 몬스터의 준비 모션을 보고 패링한다.
+   * 공격 묶음 후보 (박자 위치). 마지막이 강타. 예: [1, 2, 3] = 쿵, 쿵, 쾅.
+   * 0.5 단위는 반 박자 (엇박으로 들어오는 공격). 화면엔 타이밍 표시가 없고 준비 모션으로 읽는다.
    */
-  windups: number[];
+  phrases: number[][];
   /** 준비 모션: crouch(움츠렸다 튀어나옴) / raise(몸을 치켜들었다 내리침) / lean(뒤로 젖혔다 덮침) */
   motion: 'crouch' | 'raise' | 'lean';
   hpMult: number;
@@ -59,7 +61,8 @@ export const MONSTERS: Monster[] = [
       { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'sinew' },
     ],
     baseDrop: 'hide',
-    windups: [0.55, 0.75],
+    beat: 0.45,
+    phrases: [[1, 2, 3], [1, 3], [1, 2, 3, 4]],
     motion: 'crouch',
     hpMult: 0.9,
     atkMult: 1,
@@ -80,7 +83,8 @@ export const MONSTERS: Monster[] = [
       { id: 'leg', name: '다리', reaction: 'normal', effect: 'slow', drop: 'bone' },
     ],
     baseDrop: 'bone',
-    windups: [1.1, 1.5],
+    beat: 0.7,
+    phrases: [[1, 2], [1, 2, 3]],
     motion: 'raise',
     hpMult: 1.2,
     atkMult: 1.1,
@@ -100,7 +104,8 @@ export const MONSTERS: Monster[] = [
       { id: 'body', name: '몸통', reaction: 'normal', drop: 'bone' },
     ],
     baseDrop: 'feather',
-    windups: [0.5, 0.9, 1.3],
+    beat: 0.4,
+    phrases: [[1, 2, 3, 4], [1, 1.5, 2, 3], [1, 3]],
     motion: 'raise',
     hpMult: 0.7,
     atkMult: 0.9,
@@ -122,7 +127,8 @@ export const MONSTERS: Monster[] = [
     ],
     baseDrop: 'vial',
     smart: true,
-    windups: [0.8, 1.4],
+    beat: 0.6,
+    phrases: [[1, 2, 3], [1, 2.5, 3.5], [1, 2, 2.5, 3.5]],
     motion: 'lean',
     hpMult: 1,
     atkMult: 1,
@@ -144,7 +150,8 @@ export const MONSTERS: Monster[] = [
     ],
     baseDrop: 'stone',
     smart: true,
-    windups: [1.3, 1.8],
+    beat: 0.85,
+    phrases: [[1, 3], [1, 2, 3]],
     motion: 'raise',
     hpMult: 1.5,
     atkMult: 1.15,
@@ -169,7 +176,8 @@ export const BOSSES: Record<number, Monster> = {
     ],
     baseDrop: 'core',
     smart: true,
-    windups: [0.9, 1.6],
+    beat: 0.65,
+    phrases: [[1, 2, 3], [1, 2, 3, 4, 5], [1, 1.5, 2, 3]],
     motion: 'raise',
     hpMult: 4,
     atkMult: 1.3,
@@ -192,7 +200,8 @@ export const BOSSES: Record<number, Monster> = {
     ],
     baseDrop: 'core',
     smart: true,
-    windups: [0.6, 1.0, 1.5],
+    beat: 0.5,
+    phrases: [[1, 2, 3], [1, 1.5, 2, 3, 4], [1, 2.5, 3, 4], [1, 2, 3, 4, 5, 6]],
     motion: 'lean',
     hpMult: 5,
     atkMult: 1.4,
